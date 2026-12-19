@@ -315,3 +315,49 @@ class StatusMixin:
                     if recommend:
                         summary.update(next=[], skipped=[])
         return summary
+
+    def team(self) -> dict[str, Any]:
+        """项目实际分工的只读 JSON 视图，全部从当前配置推导，不写死任何工具名。"""
+        if not self.config_path.exists() and not self.journal.exists():
+            raise TaskPoolError(f"Task pool not initialized in {self.repo_root}.")
+        with file_lock(self.lock_path):
+            cfg, _, _ = self._load_state()
+        roles = cfg["roles"]
+        pools: dict[str, Any] = {}
+        for pool, pcfg in cfg["pools"].items():
+            members: list[str] = []
+            approvers: list[str] = []
+            for rc in roles.values():
+                if pool not in rc.get("pools", []):
+                    continue
+                for name in rc["names"]:
+                    if name not in members:
+                        members.append(name)
+                    if "done" in rc.get("commands", []) and name not in approvers:
+                        approvers.append(name)
+            pools[pool] = {
+                "description": pcfg.get("description"),
+                "isolation": pcfg.get("isolation"),
+                "members": members,
+                "approvers": approvers,
+            }
+        return {
+            "status": "ok",
+            "project": cfg.get("project_name"),
+            "mode": cfg.get("project_mode"),
+            "participants": self._team(cfg)["participants"],
+            "roles": {
+                name: {
+                    "names": rc["names"],
+                    "parallel": rc.get("parallel"),
+                    "pools": rc.get("pools", []),
+                    "commands": rc.get("commands", []),
+                    "can_merge_shared": rc.get("can_merge_shared", False),
+                }
+                for name, rc in roles.items()
+            },
+            "routing_hints": cfg.get("routing_hints", {}),
+            "pools": pools,
+            "merge_owner": [n for rc in roles.values() if rc.get("can_merge_shared") for n in rc["names"]],
+            "milestone_exit_commands": cfg["workspace_policy"].get("milestone_exit_commands", []),
+        }

@@ -45,7 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 check
 - install 与 update 发布相同版本时保持原样。check 检查文件摘要，分别在隔离工程初始化、领取设计任务和读取状态。uninstall 只移走受管副本，旧版本留在对应 skills 的同级 .lan-collab-backups 目录。发生重名冲突、本地编辑、文件缺失时停止覆盖。
 - 可在动作后加 shared、workbuddy 或 codebuddy。shared 对应 Codex、OpenCode、Cursor 共用的 ~/.agents/skills；WorkBuddy 和 CodeBuddy 另用各自的 ~/.workbuddy/skills、~/.codebuddy/skills。三款共享客户端同时更新和卸载。
 - 目录与技能 ID 均为 lan-collab-task-pool。打开新对话，要求“使用 lan-collab-task-pool，只执行脚本 --help 检查可用性，不初始化项目”。宿主需要本机文件读取和终端运行能力。安装不会给已有项目自动添加角色，也不会安装第三方技能或修改 MCP 服务。
-- 仅在显式选用五工具示例预设 `--participants all` 时，使用 Codex 复核、CodeBuddy 设计、Cursor / OpenCode / CodeBuddy 开发、WorkBuddy 验收。可根据实际协作分工使用角色配置覆盖。
+- 仅在显式选用五工具示例预设 `--participants all` 时，才得到下文示例分工表；其他名单由引擎从模板推导，不写死任何工具。任何时候运行 `python $pool team`（或 MCP 的 `task_team`）查看当前项目实际分工的 JSON，随参与者变化自动更新。
 
 ## 快速开始
 
@@ -90,6 +90,8 @@ python $pool init --project MyApp --participants all
 - `status` 显示当前项目的名单和角色。个人配置变化仅对新项目生效。以参与者模式创建的项目如需换人，先完成或释放活跃任务，再由 PM 执行 `python $pool init --project MyApp --mode greenfield --force --actor PM --participants Codex Cursor`，使用原项目名和模式。它会按模板重新计算角色和推荐顺序，保留任务与归档。
 
 ## 示例预设分工
+
+下表仅为 `--participants all` 五工具预设的结果。其他名单的分工由引擎从模板推导，用 `python $pool team` 查看 JSON（含各池成员、审批人、派单偏好与合入负责人）。
 
 | 角色 | 成员 | 工作 |
 |---|---|---|

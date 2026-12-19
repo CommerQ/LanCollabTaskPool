@@ -7,7 +7,7 @@
 | 模块 | 职责 |
 |---|---|
 | [技能协议](../../SKILL.md) | 引导询问、选择预设、调度技能及交接 |
-| [CLI](../../scripts/task_pool.py) 和 [MCP](../../scripts/mcp_server.py) | 解析参数，共享 13 个操作，返回结构化结果 |
+| [CLI](../../scripts/task_pool.py) 和 [MCP](../../scripts/mcp_server.py) | 解析参数，共享 14 个操作，返回结构化结果 |
 | [任务引擎](../../scripts/task_pool_core.py) | 公开入口、授权、状态转移、交审快照与归档 |
 | [项目初始化](../../scripts/task_setup.py) | 用户选项、成员与预设、项目骨架 |
 | [存储](../../scripts/task_storage.py) | 账号识别、主库定位、互斥锁、事务写入与恢复 |
@@ -20,7 +20,7 @@
 
 CLI 和 MCP 首次调用 `init_from_settings`，显式名单优先，否则使用用户目录下 `.config/lan-collab-task-pool/participants.json`。未指定时，终端提示多选，非交互 CLI 输出 `needs_participants` 并退出 2，MCP 返回同名状态。此时尚未写入项目。Python `init_project` 也遵循首次选择。示例工具名只作快捷入口，允许自定义 IDE 名称，`reviewer` 可指定参与者中的复核人。
 
-`participants` 只含工具名，去重并统一大小写。PM 自动保留。各角色从模板筛选已选工具，缺少执行者时由其他已选成员兼任。单工具项目由 PM 复核设计和开发，开发自检须随 DEV 一同核验，独立 QA 需要增加成员。多工具由 Codex 或名单首位复核，两工具时增加仅可批准 QA 的 PM 角色。默认审批依赖调用者如实填写身份，协议禁止工具冒用 PM。项目保存名单、角色和派单顺序，`status` 回显名单和角色。只有已使用此模式的池才允许用 `--force --participants` 重选，活跃任务需先处理完毕。
+`participants` 只含工具名，去重并统一大小写。PM 自动保留。各角色从模板筛选已选工具，缺少执行者时由其他已选成员兼任。单工具项目由 PM 复核设计和开发，开发自检须随 DEV 一同核验，独立 QA 需要增加成员。多工具由 Codex 或名单首位复核，两工具时增加仅可批准 QA 的 PM 角色。默认审批依赖调用者如实填写身份，协议禁止工具冒用 PM。项目保存名单、角色和派单顺序，`status` 回显名单和角色，只读的 `team`（MCP `task_team`）返回完整分工 JSON：各池成员与审批人、派单偏好、合入负责人和里程碑退出命令，全部从当前配置推导，不写死任何工具名。只有已使用此模式的池才允许用 `--force --participants` 重选，活跃任务需先处理完毕。
 
 探测已有任务池和项目类型，确认模式、参与人员和项目自己的验证命令。`init --config` 接收 [配置差异](../../templates/init.example.json)，MCP 同名字段直接传入。`roles` 只替换指定角色的名字数组，`verify_commands` 只替换指定预设的命令数组，`skill_fallbacks` 给出完整替代映射。未知角色、未知预设和空命令列表报错。初始化写入实际项目名、主库配置和规则，追加一次 AGENTS 片段，保留既有 WBS 和里程碑文档。
 

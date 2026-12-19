@@ -147,3 +147,78 @@ class ExamplesTest(unittest.TestCase):
             self.assertEqual(status["dev_closed"], "1/1")
             self.assertEqual(status["qa_passed"], "0/1")
             self.assertEqual(status["verdict"], "IN_PROGRESS")
+
+    def test_team_reflects_actual_participants(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "app"
+            repo.mkdir()
+
+            def run(*args, cwd=repo):
+                result = subprocess.run(
+                    args,
+                    cwd=cwd,
+                    capture_output=True,
+                    encoding="utf8",
+                    errors="replace",
+                    timeout=60,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout
+
+            def cli(*args):
+                return json.loads(
+                    run(sys.executable, "-B", "-X", "utf8", ROOT / "scripts/task_pool.py", *args)
+                )
+
+            run(
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "init",
+                "-b",
+                "main",
+            )
+            failed = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", ROOT / "scripts/task_pool.py", "team"],
+                cwd=repo,
+                capture_output=True,
+                encoding="utf8",
+                errors="replace",
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("not initialized", json.loads(failed.stderr)["error"])
+
+            cli(
+                "init",
+                "--project",
+                "Demo",
+                "--participants",
+                "My IDE,Other Agent",
+                "--reviewer",
+                "Other Agent",
+            )
+            team = cli("team")
+            self.assertEqual(team["status"], "ok")
+            self.assertEqual(team["project"], "Demo")
+            self.assertEqual(team["mode"], "greenfield")
+            self.assertEqual(team["participants"], ["My IDE", "Other Agent"])
+            self.assertEqual(team["roles"]["product"]["names"], ["PM"])
+            self.assertEqual(team["roles"]["reviewer"]["names"], ["Other Agent"])
+            self.assertTrue(team["roles"]["reviewer"]["can_merge_shared"])
+            self.assertEqual(team["merge_owner"], ["Other Agent"])
+            # Two-tool mode adds a PM-only QA approver role.
+            self.assertEqual(team["roles"]["qa_reviewer"]["names"], ["PM"])
+            self.assertIn("PM", team["pools"]["qa"]["approvers"])
+            self.assertEqual(team["pools"]["design"]["approvers"], ["Other Agent"])
+            for pool in ("design", "dev", "qa"):
+                self.assertEqual(sorted(team["pools"][pool]["members"]), ["My IDE", "Other Agent", "PM"])
+            blob = json.dumps(team)
+            for brand in ("Codex", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy"):
+                self.assertNotIn(brand, blob)

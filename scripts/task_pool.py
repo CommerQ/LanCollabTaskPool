@@ -87,6 +87,10 @@ def main() -> int:
     p_status.add_argument("--actor", help="Only show actions available to this actor")
     p_status.add_argument("--pool", choices=["design", "dev", "qa"])
 
+    sub.add_parser(
+        "team", help="Show the actual division of labor derived from the current config (read-only JSON)"
+    )
+
     p_split = sub.add_parser("split", help="Split an owned design/dev task into two or more children")
     p_split.add_argument("task_id")
     p_split.add_argument("--actor", required=True)
@@ -193,6 +197,8 @@ def main() -> int:
                 actor=args.actor,
                 pool=args.pool,
             )
+        elif args.cmd == "team":
+            res = engine.team()
         elif args.cmd == "split":
             children = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
             res = engine.split_task(args.task_id, args.actor, children, lease_id=args.lease_id)

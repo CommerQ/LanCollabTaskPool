@@ -21,7 +21,7 @@ description: LanCollabTaskPool，管理多智能体或多人协作的任务池�
 2. 首次初始化由用户配置真实参与者。优先使用用户指定的名单，未指定时读取 `~/.config/lan-collab-task-pool/participants.json`。未配置或为 `null` 时询问“这个项目有哪些实际参与的 IDE 或代理？可填一个或多个名字。多人时由谁复核？PM 自动保留。”只询问未知项，不要求使用特定品牌。不把示例当成实际名单，不为同一代理创建多个身份。每个客户端始终使用自己的登记名。
 3. 共同确认模式、分工、各预设验证命令和跨模块回归命令。核查真实技能可用性，缺少外部技能时与用户确定可验证的 `skill_fallbacks`，不虚报执行。参照[配置示例](templates/init.example.json)，用实际值执行 `python $pool init --project <项目名> --mode <模式> --config <配置文件>`，或调用 `task_init`。`needs_participants` 时请求选择。已初始化的项目读取 `status`，禁止各代理另建任务池或覆盖名单。
 4. 单工具承担设计、研发与开发自检，PM 手动批准。独立 QA 需另一成员。多工具可通过 `reviewer` 指定复核人，默认优先 Codex，否则使用名单首位。两工具分担研发和独立 QA 时，PM 批准 QA。若 `reviewers` 仅有 PM，展示证据，等待用户亲自批准，禁止代理冒用 PM。
-5. 返回种子任务 ID，并确认是否由架构师领取。新项目先完成 WBS，创建 M1 设计任务和契约草案。存量项目遵循 [摸底指南](references/brownfield-migration-guide.md)。
+5. 返回种子任务 ID，用 `team` 查看项目实际分工（角色成员、各池审批人、派单偏好、合入负责人），并确认是否由架构师领取。新项目先完成 WBS，创建 M1 设计任务和契约草案。存量项目遵循 [摸底指南](references/brownfield-migration-guide.md)。
 
 ## 执行任务
 
@@ -49,6 +49,7 @@ description: LanCollabTaskPool，管理多智能体或多人协作的任务池�
 | `status --milestone M1` | `task_status` |
 | `status --verify-project` | `task_status` 传 `verify_project=true` |
 | `status --next --actor <本人> --pool dev` | `task_status` 传 `recommend=true`，可选 `actor`、`pool` |
+| `team` | `task_team`（只读，回显实际分工 JSON） |
 | `split <ID> --actor <成员> --file <子任务数组.json>` | `task_split` 传 `children` 数组 |
 | `add --actor <成员> --file <任务.json>` | `task_add` |
 | `triage <ID> --actor <成员> --depends-on DES-002` | `task_triage` |

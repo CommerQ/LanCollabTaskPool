@@ -86,6 +86,12 @@ def task_status(
 
 
 @mcp.tool()
+def task_team(repo_path: str | None = None) -> dict[str, Any]:
+    """Get the project's actual division of labor as JSON: participants, role members and permissions, per-pool members and approvers, routing hints, merge owner and milestone exit commands. Derived from the current config, never hardcoded."""
+    return _engine(repo_path).team()
+
+
+@mcp.tool()
 def task_split(
     task_id: str,
     actor: str,
