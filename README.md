@@ -1,0 +1,139 @@
+# LanCollabTaskPool
+
+在同一台机器上的多个 Git 工作树之间协调设计、开发与 QA。CLI 使用 Python 3.9+ 标准库，MCP 服务可选。任务状态集中在主工作树的 `docs/tasks/`，代码和测试证据随任务分支提交。
+
+## 通用安装与项目设置
+
+面向能读取 `SKILL.md` 且能调用 Python 或 MCP 的客户端。只需一个或多个实际成员，同一成员可兼任多个角色。所有成员使用同一个本地 Git 主仓库及其关联工作树，共享 `docs/tasks`。独立克隆或不同电脑上的目录不会自动同步或互锁。
+
+用客户端实际使用的技能父目录安装。允许重复指定 `--skills-dir`，也可直接从源码调用脚本。
+
+~~~powershell
+python scripts/install_skill.py install --skills-dir "D:/MyIDE/skills"
+python scripts/install_skill.py check --skills-dir "D:/MyIDE/skills"
+~~~
+
+未指定目标时，安装器仅选择已存在的预设技能目录，更新、检查和卸载仅选择已受管的预设副本。自定义目录在更新、检查、卸载时同样显式传入。安装位置与项目参与者分别配置。
+
+首次在项目中调用时填写真实成员。名称可含中文、数字和空格，命令行中含空格的名称需加引号。以下是使用 pytest 的项目示例，请按实际技术栈更换。`--exit-command` 可重复提供，配置命令会在本机执行，须先核对。
+
+~~~powershell
+$pool = "D:/MyIDE/skills/lan-collab-task-pool/scripts/task_pool.py"
+python $pool init --project MyApp --participants "My IDE" "同事的助手" --reviewer "同事的助手" --exit-command "python -m pytest -q"
+python $pool status --next
+python $pool status --verify-project
+~~~
+
+也可以把 `participants`、`reviewer` 和 `milestone_exit_commands` 放进 `init --config` 使用的 JSON。先确定各成员实际能运行的验证命令和依赖技能，缺少工具时确认等效方法后配置 `skill_fallbacks`。项目脚本只使用 Python 标准库，具体项目的测试命令和技能仍需要使用者准备。
+
+## 协作与整体验收
+
+- 先看 `status` 的 `coordination`，按任务划分实际写入范围。任务可并行读取同一文件。不同任务同时写同一文件、文件和父目录重叠时不能同时领取。进行中、阻塞中、待复核任务保留范围。未声明路径的 DEV 或 QA 独占研发和测试写入。可对待领取任务执行 `python $pool triage DEV-001 --actor PM --files src/orders tests/test_orders.py`。
+- `submit` 对照 Git 实际差异检查写入范围，报告越界路径。建议把每个任务的独立证明放在 `docs/tasks/evidence/<任务编号>/`。路径预留约束任务池内操作，无法阻止外部编辑器直接写文件。
+- `status --verify-project` 在集成分支验证各任务提交归属和工作树状态，运行共同回归命令。命令应覆盖跨模块契约、关键业务流程和旧功能。项目有未关闭任务时仍可提前跑回归。命令行的全项目检查仅在项目可关闭时退出码为 0。即使回归通过，仍须处理未结任务才能得到 `READY_TO_CLOSE`。`status --milestone M1` 只核对该阶段，含 DEV 或 QA 时也必须有整体检查。
+- `NOT_CONFIGURED` 表示缺少回归命令，`WAITING_FOR_TASKS` 表示等待任务完成，`FAILED` 请看返回错误和输出，`STALE` 表示检查期间状态发生变化。对已有项目，可由有权限的成员执行 `init --force` 并附上原项目名、模式、本人身份和 `--exit-command`。归档单项任务不会自动判定项目验收成功。
+
+## Windows 多客户端安装
+
+在源码根目录运行下列命令。首次安装或更新会先执行完整单元与 Git 集成测试，随后在临时目录试运行两个模式、逐文件校验并发布。默认不更改任何宿主配置，不创建业务任务池。
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 check
+~~~
+
+- install 与 update 发布相同版本时保持原样。check 检查文件摘要，分别在隔离工程初始化、领取设计任务和读取状态。uninstall 只移走受管副本，旧版本留在对应 skills 的同级 .lan-collab-backups 目录。发生重名冲突、本地编辑、文件缺失时停止覆盖。
+- 可在动作后加 shared、workbuddy 或 codebuddy。shared 对应 Codex、OpenCode、Cursor 共用的 ~/.agents/skills；WorkBuddy 和 CodeBuddy 另用各自的 ~/.workbuddy/skills、~/.codebuddy/skills。三款共享客户端同时更新和卸载。
+- 目录与技能 ID 均为 lan-collab-task-pool。打开新对话，要求“使用 lan-collab-task-pool，只执行脚本 --help 检查可用性，不初始化项目”。宿主需要本机文件读取和终端运行能力。安装不会给已有项目自动添加角色，也不会安装第三方技能或修改 MCP 服务。
+- 仅在显式选用五工具示例预设 `--participants all` 时，使用 Codex 复核、CodeBuddy 设计、Cursor / OpenCode / CodeBuddy 开发、WorkBuddy 验收。可根据实际协作分工使用角色配置覆盖。
+
+## 快速开始
+
+把技能目录放入宿主的技能目录，或直接使用其中的脚本。在目标仓库根目录操作。下面使用 PowerShell，按实际安装目录修改 `$skill`。
+
+```powershell
+$skill = Join-Path $HOME '.agents/skills/lan-collab-task-pool'
+$pool = Join-Path $skill 'scripts/task_pool.py'
+python $pool init --project MyApp --mode greenfield --participants all
+python $pool status --next
+python $pool claim DES-001 --actor CodeBuddy
+python $pool add --actor CodeBuddy --file "$skill/templates/design-task.example.json"
+python $pool status --milestone M0
+```
+
+- 规划阶段先确认项目模式、参与者和验证命令。需要定制时，复制 [初始化示例](templates/init.example.json) 并编辑，在首次 `init` 追加 `--config ./pool-init.json`。配置中的命令会在项目中执行，请先核对。已有项目使用 `--mode brownfield`，从 `DES-AUDIT-001` 开始。
+- 完成 WBS 和 M1 文档后，参考 [设计证据](templates/evidence.design.example.json) 记录真实结果，再执行 `submit`。示例中的订单场景须换成项目内容。设计由另一名有权限的成员复核、执行 `done` 后冻结。
+- 参照 [研发任务](templates/dev-task.example.json) 和 [研发证据](templates/evidence.template.json) 组织后续工作。开发与 QA 需要有初始提交的 Git 仓库和独立工作树。审查者先核对并合入 `submitted_commit`，随后执行 `done`。详见 [工作树指南](references/worktree-bootstrap-guide.md)。
+- `init --force` 仅允许在项目名及模式一致时更新明确给出的配置，保留现有任务和历史。旧池先阅读 [版本迁移说明](docs/design/design.md#upgrade)。
+
+## 首次选择参与者
+
+对任一已安装该技能的助手说“这个项目只用 Cursor”或“用 Codex、Cursor 和 OpenCode”。PM 始终是用户本人，无需填写。一个成员可以同时负责多个任务或兼任多个角色。不同任务分别领取，研发和 QA 各用独立工作树与租约。兼任仍按同一身份检查自审、自测。
+
+只想设置一次时，编辑个人文件 `~/.config/lan-collab-task-pool/participants.json`，五个客户端共用。文件内容例如
+
+~~~json
+{"participants": ["Cursor"]}
+~~~
+
+多选可以填 `["Codex", "Cursor", "OpenCode"]`。填 `null` 表示每个新项目首次使用时询问。也可在终端执行 `python $pool init --project MyApp` 后按提示输入编号或名称。以下写法任选一种，用于新项目。
+
+~~~powershell
+python $pool init --project MyApp --participants Cursor
+python $pool init --project MyApp --participants Codex Cursor OpenCode
+python $pool init --project MyApp --participants all
+~~~
+
+- 命令行名单优先于 `--config` 内的名单，其次采用个人默认值。自定义 `roles` 是独立的高级设置，与 `participants` 互斥。
+- 只选一个工具时，它承担设计和开发，提交后由你复核。将单测、回归要求写进 DEV 验收标准，独立 QA 需另选测试者。[研发示例](templates/dev-task.example.json) 包含独立 QA，单工具项目请依实际验收要求调整。核对证据并完成需要的合入后，你可以亲自运行 `python $pool done DES-001 --actor PM --notes "已核对设计与验收证据"`。按真实任务替换编号和结论。
+- 多选时优先采用用户指定的复核人，默认由 Codex 负责复核，未选 Codex 时由名单第一位负责。两工具模式中，研发作者和测试者均需回避 QA 复核，由 PM 手动批准 QA。工具只在自己已登记的角色范围内工作。
+- `status` 显示当前项目的名单和角色。个人配置变化仅对新项目生效。以参与者模式创建的项目如需换人，先完成或释放活跃任务，再由 PM 执行 `python $pool init --project MyApp --mode greenfield --force --actor PM --participants Codex Cursor`，使用原项目名和模式。它会按模板重新计算角色和推荐顺序，保留任务与归档。
+
+## 示例预设分工
+
+| 角色 | 成员 | 工作 |
+|---|---|---|
+| reviewer | Codex | 串行复核、冻结设计、合入及清理 |
+| architect | Codex、CodeBuddy、Cursor | 设计摸底和契约，默认由 CodeBuddy 或 Cursor 主领 |
+| developer | Cursor、CodeBuddy、OpenCode | 前端优先 Cursor，后端优先 OpenCode，CodeBuddy 可补位 |
+| qa | WorkBuddy、OpenCode、Cursor、CodeBuddy | WorkBuddy 主测，其余成员交叉验收，回避全部上游 DEV 作者 |
+| product | PM | 确定需求、优先级和里程碑验收结论 |
+
+在各工具里说“使用 lan-collab-task-pool，以本人登记名查看下一项可做的任务”。PM 是用户本人。Codex 在默认配置中是唯一能批准设计的成员，保留架构师权限参与设计。增加另一位有权批准设计的成员后，Codex 才可独立领取设计。
+
+~~~powershell
+python $pool status --next --actor Cursor
+python $pool status --next --pool dev --milestone M1
+~~~
+
+`next` 按优先级和任务编号排列。`claim` 表示可领取，`review` 表示待复核，仍须检查证据和合入情况。推荐先考虑空闲成员，再参考 `routing_hints`。`skipped` 列出未满足的条件。查询不会代替领取。指定里程碑时仍执行该项目配置的退出命令。
+
+### 拆分已领取的任务
+
+以 Cursor 已领取 DEV-001 为例。先按项目修改[子任务示例](templates/split.example.json)，为父任务保留真实的集成改动。用本次领取结果中的 `lease_id` 替换示例值。
+
+~~~powershell
+python $pool split DEV-001 --actor Cursor --lease-id "本次租约" --file ./children.json
+python $pool status --next --pool dev
+~~~
+
+子任务继承任务池、里程碑和前置依赖。设计子任务需要各自的 Markdown 路径。父任务退回待领取，待全部子任务复核通过后重新领取并按原标准验收。每次重新领取都会更新租约，工作树和分支会增加 `.r2` 等后缀。执行 `submit`、`split`、`block` 或本人 `release` 时传 `--lease-id`，仅首次领取可省略。保留旧工作树中的未合入修改。
+
+## 可选 MCP
+
+```powershell
+python -m pip install "mcp>=1.30,<3"
+python "$skill/scripts/mcp_server.py"
+```
+
+在宿主注册同一解释器和脚本绝对路径，传输选择 stdio。调用时传 `repo_path` 指向目标仓库或当前工作树。已验证 SDK 1.30.0 与 2.0.0 的工具发现、初始化、领取和状态查询。CLI 和 MCP 共用同一引擎。
+
+## 验证与边界
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+测试使用临时目录和真实 Git 工作树。集成测试用简短的本地命令验证流程，项目的业务测试、截图和验收结论仍由实际执行人及审查者负责。`actor` 是协作登记名，技能执行记录是可审查的声明。工具不验证宿主身份，也不自动调用第三方技能、合并分支或删除工作树。
+
+[技能操作说明](SKILL.md) · [设计与数据契约](docs/design/design.md) · [角色扩展](references/role-extension-guide.md) · [存量改造](references/brownfield-migration-guide.md)

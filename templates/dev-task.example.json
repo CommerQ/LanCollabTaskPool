@@ -1,0 +1,13 @@
+{
+  "id": "DEV-001",
+  "pool": "dev",
+  "milestone_id": "M1",
+  "title": "创建订单时返回编号",
+  "scope": "S",
+  "depends_on": ["DES-002"],
+  "milestone_doc": "docs/tasks/milestones/M1-核心闭环.md",
+  "files_likely_touched": ["src/order.py", "tests/test_order.py"],
+  "preset": "backend_feature",
+  "acceptance_criteria": ["保存订单后返回订单编号"],
+  "on_done_spawn": {"id":"QA-001", "title":"订单回归", "acceptance_criteria":["页面显示新订单编号"]}
+}

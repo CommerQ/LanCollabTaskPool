@@ -1,0 +1,11 @@
+{
+  "participants": ["Codex", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy"],
+  "reviewer": "Codex",
+  "milestone_exit_commands": ["python -m pytest -q"],
+  "verify_commands": {
+    "backend_feature": ["python -m pytest -q"],
+    "frontend_ui": ["pnpm typecheck"],
+    "e2e_qa": ["npx playwright test --reporter=list"]
+  },
+  "skill_fallbacks": {}
+}

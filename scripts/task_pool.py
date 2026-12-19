@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""
+CLI entrypoint for LanCollabTaskPool (zero third-party dependencies).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+from task_pool_core import TaskPoolEngine, TaskPoolError
+
+
+def split_names(values):
+    return [n for raw in values for n in re.split(r"[,，、]+", raw.strip()) if n]
+
+
+def select_tools(choices):
+    print("请选择项目参与工具，可多选。PM 自动保留，单工具由 PM 手动复核。", file=sys.stderr)
+    print("可直接输入任意 IDE 或代理名。以下仅为可选示例。", file=sys.stderr)
+    print("  ".join(f"{i}. {n}" for i, n in enumerate(choices, 1)), file=sys.stderr)
+    print("输入名称或编号，多个名称用逗号分隔。all 选择上面五个，回车取消。", file=sys.stderr, flush=True)
+    try:
+        raw = input().strip()
+        names = raw.split() if re.fullmatch(r"[1-5](?:\s+[1-5])*", raw) else split_names([raw])
+    except (EOFError, KeyboardInterrupt):
+        names = []
+    if not names:
+        raise TaskPoolError("Cancelled. No project was initialized.")
+    numbers = {str(i): name for i, name in enumerate(choices, 1)}
+    return [numbers.get(n, n) for n in names]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Multi-Agent Collaborative Task Pool CLI")
+    parser.add_argument(
+        "--repo", default=None, help="Target repository path (auto-detected via git-common-dir)"
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    # init
+    p_init = sub.add_parser("init", help="Bootstrap docs/tasks/ structure and seed task")
+    p_init.add_argument("--project", required=True, help="Project name")
+    p_init.add_argument("--mode", choices=["greenfield", "brownfield"], default="greenfield")
+    p_init.add_argument("--actor")
+    p_init.add_argument("--reviewer", help="Selected participant responsible for independent review")
+    p_init.add_argument(
+        "--exit-command",
+        action="append",
+        help="Project-wide integration test command, repeat for multiple checks",
+    )
+    p_init.add_argument(
+        "--participants",
+        nargs="+",
+        metavar="TOOL",
+        help="One or more tools, comma or space separated, or all. PM is included automatically.",
+    )
+    p_init.add_argument(
+        "--force", action="store_true", help="Update explicit options only, preserving all existing tasks"
+    )
+    p_init.add_argument(
+        "--config", help="UTF-8 JSON with participants or roles, verify_commands and/or skill_fallbacks"
+    )
+
+    # add
+    p_add = sub.add_parser("add", help="Add a new task from JSON file")
+    p_add.add_argument("--actor", required=True)
+    p_add.add_argument("--file", required=True, help="Path to JSON file containing task definition")
+
+    # status
+    p_status = sub.add_parser("status", help="Show task pool summary & milestone readiness")
+    p_status.add_argument(
+        "--verify-project",
+        action="store_true",
+        help="Verify all milestones and run integration checks on the combined revision",
+    )
+    p_status.add_argument("--milestone", default=None, help="Milestone ID (e.g., M1)")
+
+    p_status.add_argument(
+        "--next", action="store_true", help="Suggest eligible owners or reviewers without claiming"
+    )
+    p_status.add_argument("--actor", help="Only show actions available to this actor")
+    p_status.add_argument("--pool", choices=["design", "dev", "qa"])
+
+    p_split = sub.add_parser("split", help="Split an owned design/dev task into two or more children")
+    p_split.add_argument("task_id")
+    p_split.add_argument("--actor", required=True)
+    p_split.add_argument("--file", required=True, help="JSON array of child task definitions")
+
+    # claim
+    p_claim = sub.add_parser("claim", help="Claim a pending task")
+    p_claim.add_argument("task_id")
+    p_claim.add_argument("--actor", required=True)
+
+    # release
+    p_rel = sub.add_parser("release", help="Release or force-reclaim an in_progress task")
+    p_rel.add_argument("task_id")
+    p_rel.add_argument("--actor", required=True)
+    p_rel.add_argument("--reason", default="")
+
+    # reclaim
+    p_reclaim = sub.add_parser("reclaim", help="Force-reclaim all lease-expired tasks back to pending")
+    p_reclaim.add_argument("--actor", required=True)
+
+    # block / unblock
+    p_blk = sub.add_parser("block", help="Mark an in_progress task as blocked")
+    p_blk.add_argument("task_id")
+    p_blk.add_argument("--actor", required=True)
+    p_blk.add_argument("--reason", required=True)
+
+    p_ublk = sub.add_parser("unblock", help="Unblock a blocked task")
+    p_ublk.add_argument("task_id")
+    p_ublk.add_argument("--actor", required=True)
+    p_ublk.add_argument("--note", default="")
+
+    # triage
+    p_tri = sub.add_parser("triage", help="Update priority, dependencies, or defer status")
+    p_tri.add_argument("task_id")
+    p_tri.add_argument("--actor", required=True)
+    p_tri.add_argument("--priority", default=None)
+    p_tri.add_argument("--defer", choices=["true", "false"], default=None)
+    p_tri.add_argument(
+        "--files", nargs="+", help="Reserve project-relative files or directories for a pending task"
+    )
+    p_tri.add_argument("--depends-on", default=None, help="Comma-separated task IDs")
+
+    # submit
+    p_sub = sub.add_parser("submit", help="Submit task with 4-tier completeness gate")
+    p_sub.add_argument("task_id")
+    p_sub.add_argument("--actor", required=True)
+    p_sub.add_argument("--evidence", required=True, help="Path to evidence JSON file")
+    p_sub.add_argument("--worktree", default=None, help="Explicit path to task git worktree")
+
+    # done
+    p_done = sub.add_parser("done", help="Approve task, freeze design doc, archive & spawn QA")
+    p_done.add_argument("task_id")
+    p_done.add_argument("--actor", required=True)
+    p_done.add_argument("--notes", required=True)
+
+    # reject
+    p_rej = sub.add_parser("reject", help="Reject task in review or reopen from archive")
+    p_rej.add_argument("task_id")
+    p_rej.add_argument("--actor", required=True)
+    p_rej.add_argument("--reason", required=True)
+
+    for command in (p_split, p_rel, p_blk, p_sub):
+        command.add_argument("--lease-id", help="Lease ID returned by claim (required for repeat claims)")
+    args = parser.parse_args()
+    try:
+        engine = TaskPoolEngine(repo_root=Path(args.repo) if args.repo else None)
+        if args.cmd == "init":
+            options = json.loads(Path(args.config).read_text("utf-8-sig")) if args.config else {}
+            if not isinstance(options, dict) or set(options) - {
+                "roles",
+                "participants",
+                "reviewer",
+                "milestone_exit_commands",
+                "verify_commands",
+                "skill_fallbacks",
+            }:
+                raise TaskPoolError("Unknown initialization options.")
+            if args.exit_command:
+                options["milestone_exit_commands"] = args.exit_command
+            if args.reviewer:
+                options["reviewer"] = args.reviewer
+            if args.participants is not None:
+                options["participants"] = split_names(args.participants)
+            res = engine.init_from_settings(
+                args.project,
+                mode=args.mode,
+                actor=args.actor,
+                force=args.force,
+                prompt=select_tools if sys.stdin.isatty() else None,
+                **options,
+            )
+        elif args.cmd == "add":
+            payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
+            res = engine.add_task(args.actor, payload)
+        elif args.cmd == "status":
+            res = engine.get_status(
+                milestone_id=args.milestone,
+                verify_project=args.verify_project,
+                recommend=args.next or bool(args.actor or args.pool),
+                actor=args.actor,
+                pool=args.pool,
+            )
+        elif args.cmd == "split":
+            children = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
+            res = engine.split_task(args.task_id, args.actor, children, lease_id=args.lease_id)
+        elif args.cmd == "claim":
+            res = engine.claim_task(args.task_id, args.actor)
+        elif args.cmd == "release":
+            res = engine.release_task(args.task_id, args.actor, reason=args.reason, lease_id=args.lease_id)
+        elif args.cmd == "reclaim":
+            res = engine.reclaim_expired_leases(args.actor)
+        elif args.cmd == "block":
+            res = engine.block_task(args.task_id, args.actor, reason=args.reason, lease_id=args.lease_id)
+        elif args.cmd == "unblock":
+            res = engine.unblock_task(args.task_id, args.actor, note=args.note)
+        elif args.cmd == "triage":
+            defer_val = None if args.defer is None else (args.defer == "true")
+            deps = (
+                None
+                if args.depends_on is None
+                else [d.strip() for d in args.depends_on.split(",") if d.strip()]
+            )
+            res = engine.triage_task(
+                args.task_id,
+                args.actor,
+                priority=args.priority,
+                defer=defer_val,
+                depends_on=deps,
+                files=args.files,
+            )
+        elif args.cmd == "submit":
+            res = engine.submit_task(
+                args.task_id, args.actor, args.evidence, worktree_dir=args.worktree, lease_id=args.lease_id
+            )
+        elif args.cmd == "done":
+            res = engine.done_task(args.task_id, args.actor, notes=args.notes)
+        elif args.cmd == "reject":
+            res = engine.reject_task(args.task_id, args.actor, reason=args.reason)
+        else:
+            raise TaskPoolError(f"Unsupported command: {args.cmd}")
+
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if "project_check" in res and res["project_check"]["verdict"] != "READY_TO_CLOSE":
+            return 1
+        return 2 if res.get("status") == "needs_participants" else 0
+    except (TaskPoolError, OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

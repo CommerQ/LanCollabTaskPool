@@ -1,0 +1,18 @@
+{
+  "task_id": "DEV-001",
+  "actor": "Cursor",
+  "criteria_checks": [
+    {"criterion": "保存订单后返回订单编号", "status": "passed", "proof": "tests/test_order.py::test_returns_id"}
+  ],
+  "skill_runs": [
+    {"stage": "plan", "skill": "superpowers", "proof": "列出保存成功与校验失败用例"},
+    {"stage": "plan", "skill": "context7", "proof": "核对 ORM 回填主键的时机"},
+    {"stage": "analyze", "skill": "codegraph", "proof": "追踪 create_order 到 repository.insert"},
+    {"stage": "implement", "skill": "superpowers", "proof": "新增断言，修复返回值后通过"},
+    {"stage": "verify", "skill": "superpowers", "proof": "执行订单回归测试并保存日志"}
+  ],
+  "skill_artifacts": {
+    "impact_analysis": "订单创建接口及其测试",
+    "unit_test_log": "docs/tasks/evidence/logs/DEV-001-pytest.log"
+  }
+}

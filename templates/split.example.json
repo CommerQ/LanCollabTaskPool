@@ -1,0 +1,18 @@
+[
+  {
+    "id": "DEV-001-API",
+    "title": "订单创建接口",
+    "preset": "backend_feature",
+    "scope": "S",
+    "files_likely_touched": ["src/order.py", "tests/test_order.py"],
+    "acceptance_criteria": ["创建订单返回唯一编号", "非法输入返回约定错误"]
+  },
+  {
+    "id": "DEV-001-UI",
+    "title": "订单创建表单",
+    "preset": "frontend_ui",
+    "scope": "S",
+    "files_likely_touched": ["src/OrderForm.vue"],
+    "acceptance_criteria": ["按接口契约提交表单并显示编号", "校验失败时保留已填内容"]
+  }
+]

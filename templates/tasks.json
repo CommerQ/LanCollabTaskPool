@@ -1,0 +1,144 @@
+{
+  "schema_version": 3,
+  "project_name": "LanCollabTaskPool",
+  "project_mode": "greenfield",
+  "workspace_policy": {
+    "skill_fallbacks": {},
+    "worktree_prefix": "../wt-",
+    "branch_prefix": "feat/",
+    "bootstrap_copy_files": [".env", ".env.local"],
+    "bootstrap_commands": ["pnpm install --offline || true"],
+    "ssot_via_git_common_dir": true,
+    "require_frozen_design_dep": true,
+    "default_lease_hours": 4,
+    "milestone_exit_commands": [],
+    "max_dev_task_scope": "M",
+    "archive_strategy": "by_milestone_id",
+    "rules_doc": "docs/tasks/RULES.md",
+    "milestones_dir": "docs/tasks/milestones",
+    "specs_dir": "docs/tasks/specs",
+    "evidence_dir": "docs/tasks/evidence"
+  },
+  "completeness_gate": {
+    "verify_timeout_seconds": 600,
+    "require_criteria_1to1_match": true,
+    "require_non_empty_code_diff_for_dev": true,
+    "forbid_task_json_modification_in_branch": true,
+    "forbidden_diff_patterns": ["TODO:", "FIXME:", "NotImplementedError", "stub_only"],
+    "verify_commands_by_preset": {
+      "backend_feature": ["pytest -q"],
+      "frontend_ui": ["pnpm typecheck"],
+      "e2e_qa": ["npx playwright test --reporter=list"]
+    }
+  },
+  "pools": {
+    "design": {
+      "prefix": "DES-",
+      "isolation": "none",
+      "description": "架构摸底、阶段设计与接口契约文档池（完成后自动冻结）"
+    },
+    "dev": {
+      "prefix": "DEV-",
+      "isolation": "git_worktree",
+      "description": "研发实现任务池（必须依赖已冻结的 DES-* 任务）"
+    },
+    "qa": {
+      "prefix": "QA-",
+      "isolation": "git_worktree",
+      "description": "独立测试与端到端验收池"
+    }
+  },
+  "routing_hints": {
+    "design": ["CodeBuddy", "Codex", "Cursor"],
+    "frontend": ["Cursor", "CodeBuddy"],
+    "backend": ["OpenCode", "CodeBuddy", "Cursor"],
+    "e2e_qa": ["WorkBuddy", "OpenCode", "Cursor"]
+  },
+  "roles": {
+    "reviewer": {
+      "names": ["Codex"],
+      "parallel": false,
+      "pools": ["design", "dev", "qa"],
+      "commands": ["init", "add", "status", "done", "reject", "release", "unblock", "triage"],
+      "can_merge_shared": true
+    },
+    "architect": {
+      "names": ["Codex", "CodeBuddy", "Cursor"],
+      "parallel": true,
+      "pools": ["design"],
+      "commands": ["init", "add", "status", "claim", "release", "submit", "block", "triage", "split"],
+      "can_merge_shared": false
+    },
+    "developer": {
+      "names": ["Cursor", "CodeBuddy", "OpenCode"],
+      "parallel": true,
+      "pools": ["dev"],
+      "commands": ["status", "claim", "release", "submit", "block", "split"],
+      "can_merge_shared": false
+    },
+    "qa": {
+      "names": ["WorkBuddy", "OpenCode", "Cursor", "CodeBuddy"],
+      "parallel": true,
+      "pools": ["qa"],
+      "commands": ["status", "claim", "release", "submit", "done", "reject", "block"],
+      "can_merge_shared": false
+    },
+    "product": {
+      "names": ["PM"],
+      "parallel": false,
+      "pools": ["design", "dev", "qa"],
+      "commands": ["init", "add", "status", "reject", "unblock", "triage"],
+      "can_merge_shared": false
+    }
+  },
+  "skill_presets": {
+    "brownfield_audit": {
+      "plan": ["superpowers"],
+      "analyze": ["codegraph"],
+      "implement": ["codegraph", "superpowers"],
+      "verify": [],
+      "review": ["codegraph"],
+      "required_evidence_keys": ["doc_path", "legacy_dependency_map", "high_risk_files"]
+    },
+    "system_design": {
+      "plan": ["superpowers", "context7"],
+      "analyze": ["codegraph"],
+      "implement": ["superpowers"],
+      "verify": [],
+      "review": ["superpowers"],
+      "required_evidence_keys": ["doc_path", "api_contract_check"]
+    },
+    "backend_feature": {
+      "plan": ["superpowers", "context7"],
+      "analyze": ["codegraph"],
+      "implement": ["superpowers"],
+      "verify": ["superpowers"],
+      "review": ["codegraph", "superpowers"],
+      "required_evidence_keys": ["impact_analysis", "unit_test_log"]
+    },
+    "frontend_ui": {
+      "plan": ["superpowers", "context7"],
+      "analyze": ["codegraph"],
+      "implement": ["superpowers", "impeccable"],
+      "verify": ["playwright"],
+      "review": ["codegraph", "superpowers"],
+      "required_evidence_keys": ["ui_checklist", "playwright_report", "screenshot_path"]
+    },
+    "e2e_qa": {
+      "plan": [],
+      "analyze": [],
+      "implement": ["playwright"],
+      "verify": ["playwright"],
+      "review": ["superpowers"],
+      "required_evidence_keys": ["playwright_report", "console_error_check", "screenshot_path"]
+    },
+    "general_task": {
+      "plan": ["superpowers"],
+      "analyze": ["codegraph"],
+      "implement": ["superpowers"],
+      "verify": [],
+      "review": ["superpowers"],
+      "required_evidence_keys": ["summary"]
+    }
+  }
+}
