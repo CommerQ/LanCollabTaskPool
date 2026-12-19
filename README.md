@@ -13,7 +13,7 @@ python scripts/install_skill.py install --skills-dir "D:/MyIDE/skills"
 python scripts/install_skill.py check --skills-dir "D:/MyIDE/skills"
 ~~~
 
-未指定目标时，安装器仅选择已存在的预设技能目录，更新、检查和卸载仅选择已受管的预设副本。自定义目录在更新、检查、卸载时同样显式传入。安装位置与项目参与者分别配置。
+运行 `python scripts/install_skill.py detect` 只查看本机客户端。运行 `python scripts/install_skill.py install` 交互选择安装位置。安装位置与项目参与者分别配置。
 
 首次在项目中调用时填写真实成员。名称可含中文、数字和空格，命令行中含空格的名称需加引号。以下是使用 pytest 的项目示例，请按实际技术栈更换。`--exit-command` 可重复提供，配置命令会在本机执行，须先核对。
 
@@ -35,15 +35,37 @@ python $pool status --verify-project
 
 ## Windows 多客户端安装
 
-在源码根目录运行下列命令。首次安装或更新会先执行完整单元与 Git 集成测试，随后在临时目录试运行两个模式、逐文件校验并发布。默认不更改任何宿主配置，不创建业务任务池。
+在源码根目录打开 PowerShell，运行以下命令。第一条只检测，第二条进入选择菜单。
 
 ~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 detect
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 check
 ~~~
 
-- install 与 update 发布相同版本时保持原样。check 检查文件摘要，分别在隔离工程初始化、领取设计任务和读取状态。uninstall 只移走受管副本，旧版本留在对应 skills 的同级 .lan-collab-backups 目录。发生重名冲突、本地编辑、文件缺失时停止覆盖。
-- 可在动作后加 shared、workbuddy 或 codebuddy。shared 对应 Codex、OpenCode、Cursor 共用的 ~/.agents/skills；WorkBuddy 和 CodeBuddy 另用各自的 ~/.workbuddy/skills、~/.codebuddy/skills。三款共享客户端同时更新和卸载。
+输入编号或名称，例如 `1`、`1,3` 或 `Cursor，WorkBuddy`。菜单中的 `all` 只选检测到的客户端。核对目录和操作后输入 `y` 确认，直接回车取消。未选中的已有独立副本会保留。安装完成后在各客户端开启新会话，再在项目中选参与者。
+
+| 编号 | 客户端 | 默认独立技能父目录 |
+|---|---|---|
+| 1 | Codex | `~/.codex/skills` |
+| 2 | Cursor | `~/.cursor/skills` |
+| 3 | CodeBuddy | `~/.codebuddy/skills` |
+| 4 | OpenCode | `~/.config/opencode/skills` |
+| 5 | WorkBuddy | `~/.workbuddy/skills` |
+
+检测查看 PATH、Windows 注册表中仍存在的程序文件及 macOS 应用目录，不启动 IDE。只有配置目录的客户端会标为未确认，仍可手动选择。Codex 支持 `CODEX_HOME`，OpenCode 优先读取 `OPENCODE_CONFIG_DIR`，其次是 `XDG_CONFIG_HOME/opencode`。其他客户端或便携安装可用 `-SkillsDir` 指定实际技能父目录。客户端可能自行扫描其他目录，安装位置无法限制访问权限。
+
+**自动化安装**需显式指定目标。以下示例依次为预览、安装和检查。PowerShell 中可用 `-Target cursor,workbuddy`，Python 中用空格分隔目标。显式参数 `-Target all` 表示全部五个预设，即使部分未检测到。
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install -Target cursor,workbuddy -DryRun
+python scripts/install_skill.py install cursor workbuddy
+python scripts/install_skill.py check cursor workbuddy
+~~~
+
+**已有共享安装**位于 `~/.agents/skills`，供 Codex、Cursor、OpenCode 共用。保留现状用 `install.ps1 update`，或同时选择三端，安装器复用原共享目录。仅选择其中一部分时，菜单会提示备份并移走共享副本，输入 `split` 才执行。其他读取共享目录的客户端也会失去这份副本。脚本模式先运行 `python scripts/install_skill.py install cursor --split-shared --dry-run` 确认范围，去掉 `--dry-run` 后执行。直接选择 `shared` 可操作整份共享安装。
+
+- 安装和更新会先执行单元与 Git 集成测试，再试运行两个项目模式、逐文件校验并发布。相同版本保持原样。预览不运行测试、不写入目标。
+- 不指定目标的 `update`、`check` 和 `uninstall` 只处理已有受管预设副本。自定义目录需再次显式传入。`check` 检查文件摘要，在隔离工程初始化、领取设计任务和读取状态。`uninstall` 只移走受管副本，备份保存在 skills 同级的 `.lan-collab-backups` 目录。发生重名冲突、本地编辑或文件缺失时停止覆盖。
 - 目录与技能 ID 均为 lan-collab-task-pool。打开新对话，要求“使用 lan-collab-task-pool，只执行脚本 --help 检查可用性，不初始化项目”。宿主需要本机文件读取和终端运行能力。安装不会给已有项目自动添加角色，也不会安装第三方技能或修改 MCP 服务。
 - 仅在显式选用五工具示例预设 `--participants all` 时，才得到下文示例分工表；其他名单由引擎从模板推导，不写死任何工具。任何时候运行 `python $pool team`（或 MCP 的 `task_team`）查看当前项目实际分工的 JSON，随参与者变化自动更新。
 
@@ -52,7 +74,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 check
 把技能目录放入宿主的技能目录，或直接使用其中的脚本。在目标仓库根目录操作。下面使用 PowerShell，按实际安装目录修改 `$skill`。
 
 ```powershell
-$skill = Join-Path $HOME '.agents/skills/lan-collab-task-pool'
+$skill = Join-Path $HOME '.codebuddy/skills/lan-collab-task-pool'
 $pool = Join-Path $skill 'scripts/task_pool.py'
 python $pool init --project MyApp --mode greenfield --participants all
 python $pool status --next
