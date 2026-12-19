@@ -128,12 +128,33 @@ python "$skill/scripts/mcp_server.py"
 
 在宿主注册同一解释器和脚本绝对路径，传输选择 stdio。调用时传 `repo_path` 指向目标仓库或当前工作树。已验证 SDK 1.30.0 与 2.0.0 的工具发现、初始化、领取和状态查询。CLI 和 MCP 共用同一引擎。
 
+## 账号与本地存储
+
+默认信任调用者填写的 `actor`。多人共用机器时，如果 PM 使用独立的系统登录账号，可以在 PM 自己的终端运行 `python $pool whoami`，把返回的 `account` 原样填入初始化配置的 `actor_accounts`，用实际值替换下面的示例。
+
+~~~json
+{
+  "participants": ["My IDE"],
+  "actor_accounts": {"PM": "MYPC\\project-owner"}
+}
+~~~
+
+使用 `init --actor PM --config <配置文件>` 创建，或在已有项目中以 PM 身份配合 `--force` 和原项目名、模式设置。已有项目只添加绑定时，配置文件仅需 `actor_accounts`。绑定在 CLI 和 MCP 共用的引擎里生效。MCP 使用服务进程的有效账号。绑定 PM 后，修改配置也须显式使用对应账号的 PM 身份。请勿在配置中填写密码或令牌。
+
+同一系统账号下的多个工具与人无法通过这项检查相互区分。它也无法防止有文件写权限的人直接改动脚本、配置或任务记录。共用账号时应在独立的受控环境复核重要合入。
+
+本机文件锁只支持同一台机器的本地工作树。Windows 会拒绝识别到的网络锁路径。其他挂载、同步文件夹和 NAS 不能依赖这种检查保证互斥。
+
+## 源码与分发
+
+以 Git 中的脚本、测试和模板为准。`outputs/` 的 ZIP 与历史表格只用于交付，安装器按 `scripts/install_skill.py` 的文件清单从源码取文件。生成物、本机索引和缓存不纳入版本管理。
+
 ## 验证与边界
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-测试使用临时目录和真实 Git 工作树。集成测试用简短的本地命令验证流程，项目的业务测试、截图和验收结论仍由实际执行人及审查者负责。`actor` 是协作登记名，技能执行记录是可审查的声明。工具不验证宿主身份，也不自动调用第三方技能、合并分支或删除工作树。
+测试使用临时目录和真实 Git 工作树。集成测试用简短的本地命令验证流程，项目的业务测试、截图和验收结论仍由实际执行人及审查者负责。`actor` 是协作登记名，技能执行记录是可审查的声明。可选绑定只核对系统账号。工具不自动调用第三方技能、合并分支或删除工作树。
 
 [技能操作说明](SKILL.md) · [设计与数据契约](docs/design/design.md) · [角色扩展](references/role-extension-guide.md) · [存量改造](references/brownfield-migration-guide.md)

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from task_pool_core import TaskPoolEngine, TaskPoolError
+from task_storage import current_account
 
 
 def split_names(values):
@@ -41,6 +42,7 @@ def main() -> int:
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("whoami", help="Print the effective OS account for optional actor bindings")
     # init
     p_init = sub.add_parser("init", help="Bootstrap docs/tasks/ structure and seed task")
     p_init.add_argument("--project", required=True, help="Project name")
@@ -150,6 +152,9 @@ def main() -> int:
         command.add_argument("--lease-id", help="Lease ID returned by claim (required for repeat claims)")
     args = parser.parse_args()
     try:
+        if args.cmd == "whoami":
+            print(json.dumps({"account": current_account()}, ensure_ascii=False))
+            return 0
         engine = TaskPoolEngine(repo_root=Path(args.repo) if args.repo else None)
         if args.cmd == "init":
             options = json.loads(Path(args.config).read_text("utf-8-sig")) if args.config else {}
@@ -160,6 +165,7 @@ def main() -> int:
                 "milestone_exit_commands",
                 "verify_commands",
                 "skill_fallbacks",
+                "actor_accounts",
             }:
                 raise TaskPoolError("Unknown initialization options.")
             if args.exit_command:

@@ -1,0 +1,436 @@
+"""Project initialization, participant selection and role configuration."""
+
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+from typing import Any
+
+from task_checks import TaskPoolError, content, design_path, digest, strings
+from task_storage import file_lock, utc_now_iso
+
+PARTICIPANT_CHOICES = ("Codex", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy")
+
+
+def normalize_participants(names):
+    if not strings(names):
+        raise TaskPoolError("Select one or more tools. PM is always included separately.")
+    if len(names) == 1 and names[0].strip().casefold() == "all":
+        return list(PARTICIPANT_CHOICES)
+    known = {name.casefold(): name for name in PARTICIPANT_CHOICES}
+    selected = []
+    for item in names:
+        name = " ".join(item.split())
+        key = name.casefold()
+        if key == "pm":
+            continue
+        if key == "all" or not re.fullmatch(r"[\w][\w .@()+-]{0,79}", name):
+            raise TaskPoolError(f"Invalid participant name: {item!r}. Use a stable tool or instance name.")
+        canonical = known.setdefault(key, name)
+        if canonical not in selected:
+            selected.append(canonical)
+    if not selected:
+        raise TaskPoolError("Select at least one tool in addition to PM.")
+    return selected
+
+
+def configure_participants(cfg, names, reviewer=None):
+    """Keep the preferred specialties, filling gaps only from the chosen team."""
+    roles = cfg["roles"]
+    solo = len(names) == 1
+    if reviewer is None:
+        reviewer = "PM" if solo else ("Codex" if "Codex" in names else names[0])
+    if reviewer not in (["PM"] if solo else names):
+        raise TaskPoolError("Use PM for solo review, or choose a reviewer from the selected participants.")
+    custom = [n for n in names if n not in PARTICIPANT_CHOICES]
+    roles["reviewer"]["names"] = [reviewer]
+    roles["product"]["names"] = ["PM"]
+    executors = [name for name in names if name != reviewer]
+    for role in ("architect", "developer", "qa"):
+        members = [n for n in roles[role]["names"] if n in names] + custom
+        if not set(members).intersection(executors):
+            members.extend(executors)
+        roles[role]["names"] = members
+    if len(names) == 2:
+        # When both tools were involved in DEV and QA, only the human can sign off QA.
+        roles["qa"]["names"] = names.copy()
+        roles["qa_reviewer"] = {
+            "names": ["PM"],
+            "parallel": False,
+            "pools": ["qa"],
+            "commands": ["done"],
+            "can_merge_shared": False,
+        }
+    for key, hints in cfg["routing_hints"].items():
+        role = {"design": "architect", "e2e_qa": "qa"}.get(key, "developer")
+        members = roles[role]["names"]
+        cfg["routing_hints"][key] = [n for n in hints if n in members] or members.copy()
+    cfg["participants"] = names
+
+
+class ProjectSetupMixin:
+    def init_from_settings(self, project_name, *, participants=None, prompt=None, **options):
+        """Resolve first-use preferences before creating files or acquiring the project lock."""
+        if (
+            not self.config_path.exists()
+            and options.get("roles") is not None
+            and (
+                not isinstance(options["roles"], dict)
+                or not {"architect", "developer", "qa", "reviewer"}.issubset(options["roles"])
+            )
+        ):
+            raise TaskPoolError(
+                "For a custom role configuration specify reviewer, architect, developer and qa, or use participants."
+            )
+        return self.init_project(project_name, participants=participants, prompt=prompt, **options)
+
+    def init_project(
+        self,
+        project_name: str,
+        mode: str = "greenfield",
+        actor: str | None = None,
+        force: bool = False,
+        roles=None,
+        verify_commands=None,
+        skill_fallbacks=None,
+        participants=None,
+        reviewer=None,
+        milestone_exit_commands=None,
+        actor_accounts=None,
+        prompt=None,
+    ) -> dict[str, Any]:
+        if (
+            not self.config_path.exists()
+            and not self.journal.exists()
+            and participants is None
+            and roles is None
+        ):
+            pref = Path.home() / ".config" / "lan-collab-task-pool" / "participants.json"
+            data = self._read_json(pref, default={"participants": None})
+            if not isinstance(data, dict) or set(data) != {"participants"}:
+                raise TaskPoolError(f"Expected a participants setting in {pref}.")
+            participants = data["participants"]
+            if participants is None and prompt is not None:
+                participants = prompt(PARTICIPANT_CHOICES)
+            if participants is None:
+                return {
+                    "status": "needs_participants",
+                    "choices": list(PARTICIPANT_CHOICES),
+                    "custom_names_allowed": True,
+                    "product": "PM",
+                    "settings_file": str(pref),
+                    "message": "Specify the actual IDE or agent names (custom names allowed) and retry init with participants. PM is automatic.",
+                }
+        if milestone_exit_commands is not None and not strings(milestone_exit_commands):
+            raise TaskPoolError("Provide at least one non-empty milestone integration command.")
+        if reviewer is not None and participants is None:
+            raise TaskPoolError("Specify participants when choosing a reviewer.")
+        if participants is not None:
+            participants = normalize_participants(participants)
+            if roles is not None:
+                raise TaskPoolError("Choose participants or custom roles, not both.")
+        with file_lock(self.lock_path):
+            self._recover()
+            return self._bootstrap(
+                project_name,
+                mode,
+                actor,
+                force,
+                roles,
+                verify_commands,
+                skill_fallbacks,
+                participants,
+                reviewer,
+                milestone_exit_commands,
+                actor_accounts,
+            )
+
+    def _bootstrap(
+        self,
+        project_name,
+        mode,
+        actor,
+        force,
+        roles,
+        verify_commands,
+        skill_fallbacks,
+        participants,
+        reviewer,
+        milestone_exit_commands,
+        actor_accounts,
+    ):
+        if not content(project_name):
+            raise TaskPoolError("Project name required.")
+        if mode not in ("greenfield", "brownfield"):
+            raise TaskPoolError("Mode must be 'greenfield' or 'brownfield'.")
+        if self.config_path.exists():
+            if not force:
+                raise TaskPoolError("Task pool already initialized. --force only updates explicit options.")
+            cfg, tasks, index = self._load_state()
+            if cfg.get("project_mode") != mode or cfg.get("project_name") != project_name:
+                raise TaskPoolError("Existing pool cannot change mode or project via --force.")
+            if cfg.get("actor_accounts") and actor is None:
+                raise TaskPoolError("Specify the actor for updates to an account-bound project.")
+            if "PM" in cfg.get("actor_accounts", {}) and actor != "PM":
+                raise TaskPoolError("Only the bound PM may change project configuration.")
+            self._authorize(
+                cfg, actor if actor is not None else cfg["roles"]["reviewer"]["names"][0], "init"
+            )
+            if actor_accounts is not None and actor != "PM":
+                raise TaskPoolError("Account binding changes require PM.")
+            if "participants" in cfg and roles is not None:
+                raise TaskPoolError("This project uses participants. Change the participant list instead.")
+            if milestone_exit_commands is not None:
+                cfg["workspace_policy"]["milestone_exit_commands"] = milestone_exit_commands
+            if participants is not None and (
+                participants != cfg.get("participants")
+                or reviewer is not None
+                and [reviewer] != cfg["roles"]["reviewer"]["names"]
+            ):
+                if "participants" not in cfg:
+                    raise TaskPoolError(
+                        "Existing custom roles must be preserved. Use the project's roles settings."
+                    )
+                if any(t["status"] not in ("pending", "deferred") for t in tasks):
+                    raise TaskPoolError("Finish or release active tasks before changing participants.")
+                if len(participants) == 1 and any(
+                    t["pool"] == "qa" or t.get("on_done_spawn") for t in tasks
+                ):
+                    raise TaskPoolError("Independent QA still required. Keep at least two tools.")
+                template = self._read_json(self.skill_root / "templates/tasks.json")
+                cfg.update(roles=template["roles"], routing_hints=template["routing_hints"])
+                configure_participants(cfg, participants, reviewer)
+            self._configure(cfg, roles, verify_commands, skill_fallbacks)
+            self._bind_accounts(cfg, actor_accounts)
+            if actor_accounts is not None:
+                self._authorize(cfg, actor, "init")
+            self._write_json(self.config_path, cfg)
+            return {
+                "status": "updated",
+                "open_count": len(tasks),
+                "done_count": len(index),
+                **self._team(cfg),
+            }
+        if (
+            self.open_path.exists()
+            or self.done_index_path.exists()
+            or any(self.archive_dir.glob("done.*.json"))
+        ):
+            raise TaskPoolError("Orphaned task data detected. Restore its config before initialization.")
+        tpl_dir = self.skill_root / "templates"
+        cfg = self._read_json(tpl_dir / "tasks.json")
+        cfg.update(project_name=project_name, project_mode=mode)
+        if milestone_exit_commands is not None:
+            cfg["workspace_policy"]["milestone_exit_commands"] = milestone_exit_commands
+        if participants is not None:
+            configure_participants(cfg, participants, reviewer)
+            if actor is None:
+                actor = "Codex" if "Codex" in participants else cfg["roles"]["architect"]["names"][0]
+            self._authorize(cfg, actor, "init")
+        self._configure(cfg, roles, verify_commands, skill_fallbacks)
+        if roles:
+            if actor is None:
+                actor = cfg["roles"]["reviewer"]["names"][0]
+            self._authorize(cfg, actor, "init")
+            for key, hints in cfg["routing_hints"].items():
+                role = {"design": "architect", "e2e_qa": "qa"}.get(key, "developer")
+                selected = cfg["roles"][role]["names"]
+                cfg["routing_hints"][key] = [n for n in hints if n in selected] or selected.copy()
+        self._bind_accounts(cfg, actor_accounts)
+        if actor_accounts is not None:
+            self._authorize(cfg, actor, "init")
+        for d in (
+            self.tasks_dir,
+            self.archive_dir,
+            self.evidence_dir,
+            self.evidence_dir / "logs",
+            self.evidence_dir / "screenshots",
+            self.milestones_dir,
+            self.specs_dir,
+        ):
+            d.mkdir(parents=True, exist_ok=True)
+
+        existing_wbs = (self.tasks_dir / "TASK-00-WBS.md").exists()
+        existing_audit = (self.milestones_dir / "M0-存量架构摸底.md").exists()
+        for rel in ("RULES.md", "TASK-00-WBS.md"):
+            src = tpl_dir / rel
+            dst = self.tasks_dir / rel
+            if src.exists() and not dst.exists():
+                self._write_text(dst, src.read_text("utf8").replace("{{PROJECT_NAME}}", project_name))
+
+        now = utc_now_iso()
+        if mode == "greenfield":
+            seed = {
+                "id": "DES-001",
+                "pool": "design",
+                "milestone_id": "M0",
+                "milestone_title": "总体架构与WBS规划",
+                "target_doc": "docs/tasks/TASK-00-WBS.md",
+                "title": "撰写项目总体架构、技术选型与 WBS 里程碑规划",
+                "priority": "P0",
+                "scope": "M",
+                "status": "pending",
+                "owner": None,
+                "claimed_at": None,
+                "lease_hours": 4,
+                "depends_on": [],
+                "preset": "system_design",
+                "acceptance_criteria": [
+                    "完成 docs/tasks/TASK-00-WBS.md 总体架构图与里程碑阶段规划",
+                    "创建 M1 阶段设计任务（如 DES-002）并明确接口契约范围",
+                ],
+                "evidence_ref": None,
+                "created_at": now,
+                "updated_at": now,
+                "history": [{"at": now, "actor": actor, "action": "init_seed_greenfield"}],
+            }
+        else:
+            m0_doc = self.milestones_dir / "M0-存量架构摸底.md"
+            tpl_m0 = tpl_dir / "milestones" / "M0-brownfield-audit.template.md"
+            if tpl_m0.exists() and not m0_doc.exists():
+                shutil.copy2(tpl_m0, m0_doc)
+            seed = {
+                "id": "DES-AUDIT-001",
+                "pool": "design",
+                "milestone_id": "M0",
+                "milestone_title": "存量架构摸底",
+                "target_doc": "docs/tasks/milestones/M0-存量架构摸底.md",
+                "title": "运行 CodeGraph 扫描存量代码依赖图与高危耦合文件基线",
+                "priority": "P0",
+                "scope": "M",
+                "status": "pending",
+                "owner": None,
+                "claimed_at": None,
+                "lease_hours": 4,
+                "depends_on": [],
+                "preset": "brownfield_audit",
+                "acceptance_criteria": [
+                    "使用 codegraph 导出核心模块调用链与技术债基线",
+                    "列出高危耦合文件清单与新旧接口兼容策略",
+                    "更新 TASK-00-WBS.md 并拆解后续设计/重构任务",
+                ],
+                "evidence_ref": None,
+                "created_at": now,
+                "updated_at": now,
+                "history": [{"at": now, "actor": actor, "action": "init_seed_brownfield"}],
+            }
+        seed["template_hash"] = (
+            digest(design_path(self.repo_root, seed))
+            if not (existing_wbs if mode == "greenfield" else existing_audit)
+            else None
+        )
+
+        gitignore = self.repo_root / ".gitignore"
+        old = gitignore.read_text("utf8") if gitignore.exists() else ""
+        entries = [
+            "docs/tasks/tasks.lock",
+            "docs/tasks/tasks.transaction.json",
+            "docs/tasks/*.tmp",
+            "docs/tasks/archive/*.tmp",
+        ]
+        missing = [entry for entry in entries if entry not in old.splitlines()]
+        if missing:
+            self._write_text(gitignore, old.rstrip() + "\n" + "\n".join(missing) + "\n")
+
+        snippet_src = tpl_dir / "AGENTS-SNIPPET.md"
+        agents_md = self.repo_root / "AGENTS.md"
+        marker = "<!-- BEGIN LANCOLLABTASKPOOL RULES -->"
+        if snippet_src.exists():
+            snippet_text = snippet_src.read_text(encoding="utf-8").strip()
+            if agents_md.exists():
+                existing = agents_md.read_text(encoding="utf-8")
+                if marker not in existing:
+                    agents_md.write_text(existing.rstrip() + "\n\n" + snippet_text + "\n", encoding="utf-8")
+            else:
+                agents_md.write_text(snippet_text + "\n", encoding="utf-8")
+
+        self._save_state([seed], {}, {self.config_path: cfg})
+        return {
+            "status": "initialized",
+            **self._team(cfg),
+            "repo_root": str(self.repo_root),
+            "mode": mode,
+            "seed_task": "DES-001" if mode == "greenfield" else "DES-AUDIT-001",
+            "detected_skills": self._detect_local_skills(),
+        }
+
+    @staticmethod
+    def _team(cfg):
+        return {
+            "participants": cfg.get(
+                "participants",
+                list(
+                    dict.fromkeys(
+                        n
+                        for role, rc in cfg["roles"].items()
+                        if role != "product"
+                        for n in rc["names"]
+                        if n != "PM"
+                    )
+                ),
+            ),
+            "role_members": {k: v["names"] for k, v in cfg["roles"].items()},
+            "milestone_exit_commands": cfg["workspace_policy"].get("milestone_exit_commands", []),
+        }
+
+    @staticmethod
+    def _bind_accounts(cfg, bindings):
+        if bindings is None:
+            bindings = cfg.get("actor_accounts")
+        if bindings is None:
+            return
+        members = {n for role in cfg["roles"].values() for n in role["names"]}
+        if (
+            not isinstance(bindings, dict)
+            or not bindings
+            or any(
+                name not in members or not content(value) or value != value.strip()
+                for name, value in bindings.items()
+            )
+        ):
+            raise TaskPoolError(
+                "actor_accounts requires registered actors and non-empty OS account identifiers."
+            )
+        if not set(cfg.get("actor_accounts", {})).intersection(members).issubset(bindings):
+            raise TaskPoolError("Preserve existing bindings for active participants.")
+        cfg["actor_accounts"] = bindings
+
+    @staticmethod
+    def _configure(cfg, roles, verify_commands, skill_fallbacks):
+        for mapping in (roles, verify_commands, skill_fallbacks):
+            if mapping is not None and not isinstance(mapping, dict):
+                raise TaskPoolError("Initialization options must be objects.")
+        if roles and roles.get("product", ["PM"]) != ["PM"]:
+            raise TaskPoolError("The product role is reserved for PM.")
+        for role, names in (roles or {}).items():
+            if role not in cfg["roles"] or not strings(names):
+                raise TaskPoolError(f"Invalid role or names: {role}")
+            cfg["roles"][role]["names"] = names
+        if not any(
+            a != b for a in cfg["roles"]["architect"]["names"] for b in cfg["roles"]["reviewer"]["names"]
+        ):
+            raise TaskPoolError("Design requires an independent reviewer.")
+        for name, commands in (verify_commands or {}).items():
+            if name not in cfg["skill_presets"] or not strings(commands):
+                raise TaskPoolError(f"Invalid verification preset or commands: {name}")
+            cfg["completeness_gate"]["verify_commands_by_preset"][name] = commands
+        if skill_fallbacks is not None:
+            if not all(content(v) for v in skill_fallbacks.values()):
+                raise TaskPoolError("Specify a fallback method for each skill.")
+            cfg["workspace_policy"]["skill_fallbacks"] = skill_fallbacks
+
+    def _detect_local_skills(self) -> dict[str, bool]:
+        candidates = ["codegraph", "superpowers", "impeccable", "playwright", "context7"]
+        skill_dirs = [
+            Path.home() / ".codex" / "skills",
+            Path.home() / ".agents" / "skills",
+            self.repo_root / ".agents" / "skills",
+            self.repo_root / ".codex" / "skills",
+        ]
+        found: dict[str, bool] = {}
+        for name in candidates:
+            exists_on_disk = any((base / name).exists() for base in skill_dirs)
+            in_path = shutil.which(name) is not None
+            found[name] = exists_on_disk or in_path
+        return found

@@ -320,12 +320,12 @@ class TaskPoolGuardTests(unittest.TestCase):
             )
             return 0, ""
 
-        with patch("task_pool_core.verify_command", side_effect=add_during_check):
+        with patch("task_status.verify_command", side_effect=add_during_check):
             result = e.get_status("M0")
         self.assertTrue(result["snapshot_changed"])
         self.assertEqual(result["milestone"]["verdict"], "IN_PROGRESS")
         (e.archive_dir / "done.M0.json").unlink()
-        with patch("task_pool_core.verify_command", return_value=(0, "")):
+        with patch("task_status.verify_command", return_value=(0, "")):
             self.assertEqual(e.get_status("M0")["milestone"]["invalid_completions"][0]["id"], "DES-001")
 
     def test_changed_dependency_unblocks_to_pending(self):
@@ -464,6 +464,112 @@ class TaskPoolGuardTests(unittest.TestCase):
 
     def _approve(self):
         return self.engine.done_task("DES-001", "Codex", "Reviewed the WBS")
+
+    def test_irrelevant_settings_do_not_invalidate_review(self):
+        self._seed(verify_commands={"system_design": ["git --version"]})
+        e = self.engine
+
+        def adjust_hints(*args):
+            cfg = e._read_json(e.config_path)
+            cfg["routing_hints"]["design"].reverse()
+            e._write_json(e.config_path, cfg)
+            return 0, ""
+
+        with patch("task_pool_core.verify_command", side_effect=adjust_hints):
+            self._submit()
+        e.init_project(
+            "Demo",
+            force=True,
+            verify_commands={"frontend_ui": ["npm test"]},
+            milestone_exit_commands=["git --version"],
+            skill_fallbacks={"playwright": "native"},
+        )
+        self.assertEqual(self._approve()["status"], "done")
+
+    def test_changed_preset_blocks_review(self):
+        self._seed()
+        self._submit()
+        self.engine.init_project("Demo", force=True, verify_commands={"system_design": ["git --version"]})
+        with self.assertRaisesRegex(TaskPoolError, "Policy changed"):
+            self._approve()
+
+    def test_relevant_policy_changed_during_verification(self):
+        self._seed(verify_commands={"system_design": ["git --version"]})
+
+        def change(*args):
+            self.engine.init_project("Demo", force=True, skill_fallbacks={"codegraph": "local inspection"})
+            return 0, ""
+
+        with (
+            patch("task_pool_core.verify_command", side_effect=change),
+            self.assertRaisesRegex(TaskPoolError, "changed during"),
+        ):
+            self._submit()
+
+    def test_legacy_policy_snapshot_still_valid_for_identical_config(self):
+        self._seed()
+        self._submit()
+        e = self.engine
+        cfg, tasks, _ = e._load_state()
+        task = e._find_open_task(tasks, "DES-001")
+        self.assertTrue(task["review_policy"].startswith("v2:"))
+        task["review_policy"] = e._policy_hash(cfg)
+        e._write_json(e.open_path, tasks)
+        self.assertEqual(self._approve()["status"], "done")
+
+    def test_bound_pm_checks_real_account_and_rejects_mismatch(self):
+        from task_storage import current_account
+
+        e = self.engine
+        e.init_project(
+            "Demo", participants=["CodeBuddy"], actor="PM", actor_accounts={"PM": current_account()}
+        )
+        e.claim_task("DES-001", "CodeBuddy")
+        _write_evidence_file(self.repo, _design_evidence(self.repo))
+        self._submit()
+        with patch("task_storage.current_account", return_value="different-user"):
+            with self.assertRaisesRegex(TaskPoolError, "OS account mismatch"):
+                e.done_task("DES-001", "PM", "ok")
+            with self.assertRaisesRegex(TaskPoolError, "OS account mismatch"):
+                e.init_project("Demo", actor="PM", force=True, actor_accounts={"PM": "different-user"})
+            with self.assertRaisesRegex(TaskPoolError, "bound PM"):
+                e.init_project("Demo", actor="CodeBuddy", force=True, participants=["CodeBuddy", "Other"])
+        self.assertEqual(e.done_task("DES-001", "PM", "confirmed")["status"], "done")
+
+    def test_second_process_waits_for_local_lock(self):
+        from task_storage import file_lock
+
+        script = """from pathlib import Path
+import sys
+from task_storage import file_lock, TaskPoolError
+try:
+    with file_lock(Path(sys.argv[1]), timeout=0.2):
+        print('acquired')
+except TaskPoolError as exc:
+    print(exc)
+"""
+
+        def try_lock():
+            return subprocess.run(
+                [sys.executable, "-B", "-c", script, str(self.engine.lock_path)],
+                cwd=self.engine.skill_root / "scripts",
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout
+
+        with file_lock(self.engine.lock_path):
+            self.assertIn("Timeout acquiring", try_lock())
+        self.assertEqual(try_lock().strip(), "acquired")
+
+    def test_network_lock_fails_before_writing_task_files(self):
+        with (
+            patch("task_storage.windows_remote", return_value=True),
+            self.assertRaisesRegex(TaskPoolError, "network"),
+        ):
+            self.engine.init_project("Demo", participants=["Cursor"])
+        self.assertFalse(self.engine.tasks_dir.exists())
 
     def test_identity_criteria_skill_order_missing_proof(self):
         import copy
@@ -867,7 +973,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         e.done_task("DES-002", "Codex", "Reviewed contract")
         self.assertEqual(verify_cli(0)["verdict"], "READY_TO_CLOSE")
         with patch(
-            "task_pool_core.verify_command",
+            "task_status.verify_command",
             side_effect=lambda *args: (
                 _run_git(self.repo, "commit", "--allow-empty", "-m", "concurrent update").returncode,
                 "",
@@ -1051,6 +1157,43 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
             self.engine.submit_task("DEV-001", "Cursor", "ev.json", str(wt), True)
         result = TaskPoolEngine(wt).submit_task("DEV-001", "Cursor", "ev.json")
         self.assertEqual(result["status"], "in_review")
+
+    def test_syntax_aware_substantive_change(self):
+        from task_checks import source_signature
+
+        for name, a, b in [
+            ("a.py", "value = (1 + 2)", "\n# noise\nvalue=1+2\n"),
+            ("a.js", "const n=42;", "/* first\n second */ const n = 42; // trailing"),
+            ("a.css", "a{width:2px}", "a { width: 2px }"),
+            ("a.sql", "select id", "-- comment\nselect   id"),
+            ("a.html", "<p>ok</p>", "<!-- more\nwords -->\n<p>ok</p>"),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual(source_signature(name, a), source_signature(name, b))
+        for name, a, b in [
+            ("a.py", "s = 'a b'", "s='ab'"),
+            ("a.py", "if x:\n    a()\nb()", "if x:\n    a()\n    b()"),
+            ("a.js", "url = 'http://a'", "url = 'http://b'"),
+            ("a.py", "*a, b = values", "*x, b = values"),
+        ]:
+            with self.subTest(name=name):
+                self.assertNotEqual(source_signature(name, a), source_signature(name, b))
+
+    def test_real_git_format_only_diff_rejected(self):
+        (self.repo / "feature.py").write_text("value = 1 + 2\n")
+        _commit(self.repo)
+        self._prepare_dev_claim()
+        wt = self._make_worktree("DEV-001")
+        (wt / "feature.py").write_text("# changed formatting\nvalue=(1+2)\n\n")
+        _write_evidence_file(wt, _dev_evidence(), "ev.json")
+        _commit(wt)
+        with self.assertRaisesRegex(TaskPoolError, "substantive"):
+            self.engine.submit_task("DEV-001", "Cursor", "ev.json", str(wt))
+        (wt / "feature.py").write_text("value = 1 + 3\n")
+        _commit(wt)
+        self.assertEqual(
+            self.engine.submit_task("DEV-001", "Cursor", "ev.json", str(wt))["status"], "in_review"
+        )
 
     def test_comment_only(self):
         self._prepare_dev_claim()

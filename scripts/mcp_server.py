@@ -38,12 +38,14 @@ def task_init(
     participants: list[str] | None = None,
     reviewer: str | None = None,
     milestone_exit_commands: list[str] | None = None,
+    actor_accounts: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Choose actual tool names, optionally a reviewer and project-wide milestone_exit_commands. PM is automatic. If needs_participants is returned, ask the user and retry with participants. Only the human PM approves a solo tool's work."""
     return _engine(repo_path).init_from_settings(
         participants=participants,
         reviewer=reviewer,
         milestone_exit_commands=milestone_exit_commands,
+        actor_accounts=actor_accounts,
         project_name=project_name,
         mode=mode,
         actor=actor,

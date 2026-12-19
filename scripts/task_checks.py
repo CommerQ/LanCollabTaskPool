@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
@@ -194,6 +195,53 @@ def worktree_root(repo, invocation, explicit, task, cfg):
     return root
 
 
+# Token comparison is a noise filter, not a proof of behavioral equivalence.
+_STRINGS = r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\x60(?:\\.|[^\x60\\])*\x60'
+_C_COMMENTS = r"//[^\n]*|/\*[\s\S]*?\*/"
+_MARKUP = r"<!--[\s\S]*?-->"
+_SQL_COMMENTS = r"--[^\n]*|/\*[\s\S]*?\*/"
+
+
+def source_signature(path, text):
+    suffix = Path(path).suffix.lower()
+    if suffix in (".py", ".pyi"):
+        try:
+            tree = ast.parse(text.lstrip("\ufeff"))
+        except (SyntaxError, ValueError, RecursionError):
+            # Unsupported grammar or a previously invalid source file.
+            pass
+        else:
+            return ast.dump(tree, include_attributes=False)
+    if suffix in (".py", ".pyi", ".rb", ".r", ".ps1", ".sh", ".ex", ".exs", ".jl"):
+        comments = r"\#[^\n]*"
+    elif suffix in (".html", ".xml", ".xaml"):
+        comments = _MARKUP
+    elif suffix in (".vue", ".svelte"):
+        comments = _MARKUP + "|" + _C_COMMENTS
+    elif suffix in (".sql", ".lua"):
+        comments = _SQL_COMMENTS
+    elif suffix == ".css":
+        comments = r"/\*[\s\S]*?\*/"
+    else:
+        comments = _C_COMMENTS
+    # Preserve quoted whitespace, token boundaries and adjacent compound operators.
+    pattern = rf"(?:{_STRINGS})|(?P<comment>{comments})|\w+|===|!==|==|!=|=>|>=|<=|\+\+|--|&&|\|\||\S"
+    return tuple(m.group() for m in re.finditer(pattern, text) if m.lastgroup != "comment")
+
+
+def substantive_change(root, base, head, files):
+    diff = git(
+        root, "--literal-pathspecs", "diff", "--no-renames", "--name-status", "-z", base, head, "--", *files
+    )
+    items = iter(diff.rstrip("\0").split("\0"))
+    for kind, name in zip(items, items):
+        before = "" if kind == "A" else git(root, "show", f"{base}:{name}")
+        after = "" if kind == "D" else git(root, "show", f"{head}:{name}")
+        if source_signature(name, before) != source_signature(name, after):
+            return True
+    return False
+
+
 def git_snapshot(root, task, gate, files):
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", task["base_commit"], head)
@@ -271,10 +319,7 @@ def git_snapshot(root, task, gate, files):
             raise TaskPoolError("Dev task has no non-doc source code changes.")
         if len(code) > {"S": 2, "M": 5}[task["scope"]]:
             raise TaskPoolError("Source scope exceeded. Split the task.")
-        delta = git(root, "--literal-pathspecs", "diff", "--no-ext-diff", "-U0", base, "--", *code)
-        if not any(
-            re.match(r"^[+-](?![+-]{2} )\s*(?!\s|#|//|/\*|\*|<!--)\S", line) for line in delta.splitlines()
-        ):
+        if not substantive_change(root, base, head, code):
             raise TaskPoolError("No substantive source changes.")
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise TaskPoolError("Commit all changes and evidence before submit; worktree must be clean.")
