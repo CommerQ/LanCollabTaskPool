@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from task_checks import TaskPoolError, content, design_path, digest, strings
+from task_partitions import storage_settings
 from task_storage import file_lock, utc_now_iso
 
 PARTICIPANT_CHOICES = ("Codex", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy")
@@ -98,6 +99,7 @@ class ProjectSetupMixin:
         reviewer=None,
         milestone_exit_commands=None,
         actor_accounts=None,
+        task_storage=None,
         prompt=None,
     ) -> dict[str, Any]:
         if (
@@ -144,6 +146,7 @@ class ProjectSetupMixin:
                 reviewer,
                 milestone_exit_commands,
                 actor_accounts,
+                task_storage,
             )
 
     def _bootstrap(
@@ -159,6 +162,7 @@ class ProjectSetupMixin:
         reviewer,
         milestone_exit_commands,
         actor_accounts,
+        task_storage,
     ):
         if not content(project_name):
             raise TaskPoolError("Project name required.")
@@ -205,7 +209,10 @@ class ProjectSetupMixin:
             self._bind_accounts(cfg, actor_accounts)
             if actor_accounts is not None:
                 self._authorize(cfg, actor, "init")
-            self._write_json(self.config_path, cfg)
+            if task_storage is not None:
+                storage_settings(task_storage)
+                cfg["task_storage"].update(task_storage)
+            self._save_state(tasks, index, {self.config_path: cfg})
             return {
                 "status": "updated",
                 "open_count": len(tasks),
@@ -213,7 +220,9 @@ class ProjectSetupMixin:
                 **self._team(cfg),
             }
         if (
-            self.open_path.exists()
+            self.index_path.exists()
+            or (self.tasks_dir / "tasks.open.json").exists()
+            or any(self.milestones_dir.glob("*/tasks.open.*.json"))
             or self.done_index_path.exists()
             or any(self.archive_dir.glob("done.*.json"))
         ):
@@ -221,6 +230,9 @@ class ProjectSetupMixin:
         tpl_dir = self.skill_root / "templates"
         cfg = self._read_json(tpl_dir / "tasks.json")
         cfg.update(project_name=project_name, project_mode=mode)
+        if task_storage is not None:
+            storage_settings(task_storage)
+            cfg["task_storage"].update(task_storage)
         if milestone_exit_commands is not None:
             cfg["workspace_policy"]["milestone_exit_commands"] = milestone_exit_commands
         if participants is not None:
@@ -328,6 +340,7 @@ class ProjectSetupMixin:
             "docs/tasks/tasks.transaction.json",
             "docs/tasks/*.tmp",
             "docs/tasks/archive/*.tmp",
+            "docs/tasks/milestones/**/*.tmp",
         ]
         missing = [entry for entry in entries if entry not in old.splitlines()]
         if missing:
@@ -351,6 +364,7 @@ class ProjectSetupMixin:
             **self._team(cfg),
             "repo_root": str(self.repo_root),
             "mode": mode,
+            "task_doc": seed.get("task_doc"),
             "seed_task": "DES-001" if mode == "greenfield" else "DES-AUDIT-001",
             "detected_skills": self._detect_local_skills(),
         }

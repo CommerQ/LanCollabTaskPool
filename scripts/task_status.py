@@ -41,7 +41,7 @@ class StatusMixin:
                     edges.append(iter(graph[nxt]))
         return cycles
 
-    def _recommend(self, cfg, tasks, index, milestone, actor, pool):
+    def _recommend(self, cfg, tasks, index, milestone, actor, pool, limit=None):
         if actor is not None:
             self._authorize(cfg, actor, "status", pool)
         if pool is not None and pool not in cfg["pools"]:
@@ -100,6 +100,10 @@ class StatusMixin:
                 }
             )
             busy.add(candidates[0])
+            if limit and len(result) == limit:
+                break
+        if limit:
+            return {"next": result, "skipped": skipped[:limit], "limit": limit}
         return {"next": result, "skipped": skipped}
 
     def _integration_head(self, cfg, completed, expected_branch=None):
@@ -176,13 +180,28 @@ class StatusMixin:
         actor=None,
         pool=None,
         verify_project=False,
+        summary=False,
+        limit=None,
     ) -> dict[str, Any]:
+        if limit is not None and (
+            type(limit) is not int
+            or not 1 <= limit <= 500
+            or not (recommend or actor or pool)
+            or verify_project
+        ):
+            raise TaskPoolError("Use limit 1..500 with --next and without --verify-project.")
+        if summary:
+            if milestone_id or verify_project or recommend or actor or pool:
+                raise TaskPoolError("Use --summary alone. Use list for filters.")
+            return self.project_summary()
         if milestone_id and verify_project:
             raise TaskPoolError("Choose either one milestone or the whole project.")
         if not self.config_path.exists() and not self.journal.exists():
             raise TaskPoolError(f"Task pool not initialized in {self.repo_root}.")
         with file_lock(self.lock_path):
             cfg, open_tasks, done_index = self._load_state()
+        if limit is not None:
+            return self._recommend(cfg, open_tasks, done_index, milestone_id, actor, pool, limit)
         now_dt = dt.datetime.now(dt.timezone.utc)
 
         expired_leases = []

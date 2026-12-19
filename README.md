@@ -26,6 +26,54 @@ python $pool status --verify-project
 
 也可以把 `participants`、`reviewer` 和 `milestone_exit_commands` 放进 `init --config` 使用的 JSON。先确定各成员实际能运行的验证命令和依赖技能，缺少工具时确认等效方法后配置 `skill_fallbacks`。项目脚本只使用 Python 标准库，具体项目的测试命令和技能仍需要使用者准备。
 
+## 大型任务池与按需查询
+
+v4 在主工作树按里程碑存放未完成任务。每份默认最多 50 条，超过后自动增加文件。任务编号全项目唯一。下例中的 M1 已有两个分片，M2 单独计数。
+
+~~~text
+docs/tasks/
+  tasks.json
+  tasks.index.json
+  tasks.done.index.json
+  milestones/
+    M1/
+      tasks.open.001.json
+      tasks.open.002.json
+      design/DES-002.md
+      dev/DEV-001.md
+      qa/QA-001.md
+    M2/
+      tasks.open.001.json
+      dev/DEV-101.md
+  archive/done.M1.json
+~~~
+
+`init`、`add`、`split` 和自动派生 QA 时，默认每个新任务都生成独立说明，返回或查询 `task_doc` 可定位文件。可在主工作树补充实施说明，后续状态变更和重开保留原文。设计交付物 `target_doc` 和接口规格 `spec_doc` 仍然单独维护。状态、依赖和写入范围以引擎为准。
+
+~~~powershell
+python $pool status --summary
+python $pool list --milestone M1 --pool dev --limit 20 --offset 0
+python $pool list --milestone M1 --include-done
+python $pool show DEV-001
+python $pool tree DEV-001
+python $pool status --next --actor Cursor --limit 5
+~~~
+
+摘要、分页和父子树只读配置与索引。`list` 默认返回最多 50 条未完成任务，按 `next_offset` 翻页，单页上限 500 条。`show` 读取任务所在的分片或归档。`tree` 按父子关系返回含 `depth` 的节点，保留已归档子任务。查询不会触发里程碑验收。领取、推荐、提交和验收仍核对全池。`status --next --limit 5` 只返回最多 5 条建议和 5 条跳过原因，此时 `--milestone` 仅筛选建议。验收请单独运行 `status --milestone M1` 或 `status --verify-project`。
+
+在 `init --config` 的 JSON 中可按需设置以下选项。使用 `init --force` 更新同一 v4 项目时，调整容量会重新分配现有活跃任务，保留编号、租约和文档。关闭自动分片后每个阶段只保留一个活跃文件。关闭自动建文档只影响之后的新任务。
+
+~~~json
+{
+  "participants": ["Cursor", "CodeBuddy"],
+  "task_storage": {
+    "max_tasks_per_file": 50,
+    "auto_partition": true,
+    "auto_create_task_doc": true
+  }
+}
+~~~
+
 ## 协作与整体验收
 
 - 先看 `status` 的 `coordination`，按任务划分实际写入范围。任务可并行读取同一文件。不同任务同时写同一文件、文件和父目录重叠时不能同时领取。进行中、阻塞中、待复核任务保留范围。未声明路径的 DEV 或 QA 独占研发和测试写入。可对待领取任务执行 `python $pool triage DEV-001 --actor PM --files src/orders tests/test_orders.py`。
@@ -86,7 +134,7 @@ python $pool status --milestone M0
 - 规划阶段先确认项目模式、参与者和验证命令。需要定制时，复制 [初始化示例](templates/init.example.json) 并编辑，在首次 `init` 追加 `--config ./pool-init.json`。配置中的命令会在项目中执行，请先核对。已有项目使用 `--mode brownfield`，从 `DES-AUDIT-001` 开始。
 - 完成 WBS 和 M1 文档后，参考 [设计证据](templates/evidence.design.example.json) 记录真实结果，再执行 `submit`。示例中的订单场景须换成项目内容。设计由另一名有权限的成员复核、执行 `done` 后冻结。
 - 参照 [研发任务](templates/dev-task.example.json) 和 [研发证据](templates/evidence.template.json) 组织后续工作。开发与 QA 需要有初始提交的 Git 仓库和独立工作树。审查者先核对并合入 `submitted_commit`，随后执行 `done`。详见 [工作树指南](references/worktree-bootstrap-guide.md)。
-- `init --force` 仅允许在项目名及模式一致时更新明确给出的配置，保留现有任务和历史。旧池先阅读 [版本迁移说明](docs/design/design.md#upgrade)。
+- `init --force` 仅允许在项目名及模式一致时更新明确给出的配置，保留现有任务和历史。本版仅支持 [v4 分片格式](docs/design/design.md#upgrade)，不迁移旧池。
 
 ## 首次选择参与者
 

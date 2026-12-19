@@ -6,11 +6,13 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
 
 from task_checks import TaskPoolError, git, local_path
+from task_partitions import PART_PATTERN, PartitionMixin
 
 
 def utc_now_iso() -> str:
@@ -135,14 +137,14 @@ def file_lock(lock_path: Path, timeout: float = 10.0):
         os.close(fd)
 
 
-class TaskStorage:
+class TaskStorage(PartitionMixin):
     def __init__(self, repo_root: Path | None = None, skill_root: Path | None = None):
         self.invocation = (repo_root or Path.cwd()).resolve()
         self.repo_root = find_main_repo_root(self.invocation)
         self.skill_root = (skill_root or Path(__file__).resolve().parent.parent).resolve()
         self.tasks_dir = self.repo_root / "docs" / "tasks"
         self.config_path = self.tasks_dir / "tasks.json"
-        self.open_path = self.tasks_dir / "tasks.open.json"
+        self.index_path = self.tasks_dir / "tasks.index.json"
         self.done_index_path = self.tasks_dir / "tasks.done.index.json"
         self.lock_path = self.tasks_dir / "tasks.lock"
         self.journal = self.tasks_dir / "tasks.transaction.json"
@@ -178,9 +180,18 @@ class TaskStorage:
         # Replay the complete desired state under tasks.lock. A failed write
         # leaves the journal intact, so a retry never appends a second archive.
         if self.journal.exists():
-            for name, value in self._read_json(self.journal).items():
+            changes = self._read_json(self.journal)
+            if not isinstance(changes, dict) or "docs/tasks/tasks.open.json" in changes:
+                raise TaskPoolError("Unsupported transaction format. Expected a v4 task pool.")
+            for name, value in changes.items():
                 path = local_path(self.repo_root, name)
-                if path.suffix == ".json":
+                if value is None:
+                    if not path.is_relative_to(self.tasks_dir) or not re.fullmatch(
+                        PART_PATTERN, path.relative_to(self.tasks_dir).as_posix()
+                    ):
+                        raise TaskPoolError(f"Invalid partition removal: {name}")
+                    path.unlink(missing_ok=True)
+                elif path.suffix == ".json":
                     self._write_json(path, value)
                 elif path.suffix.lower() == ".md":
                     self._write_text(path, value)
@@ -188,19 +199,14 @@ class TaskStorage:
                     raise TaskPoolError(f"Invalid transaction target {name}")
             self.journal.unlink()
 
-    def _load_state(self):
-        self._recover()
-        return (
-            self._read_json(self.config_path),
-            self._read_json(self.open_path),
-            self._read_json(self.done_index_path),
-        )
-
     def _save_state(self, open_tasks, done_index, extra=None):
-        if not extra:
-            self._write_json(self.open_path, open_tasks)
+        writes = dict(extra or {})
+        cfg = writes.get(self.config_path) or self._read_json(self.config_path)
+        if extra:
+            writes[self.done_index_path] = done_index
+        self._partition_writes(cfg, open_tasks, done_index, writes)
+        if not writes:
             return
-        writes = {**extra, self.done_index_path: done_index, self.open_path: open_tasks}
         self._write_json(
             self.journal,
             {path.relative_to(self.repo_root).as_posix(): data for path, data in writes.items()},

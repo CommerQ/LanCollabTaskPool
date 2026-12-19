@@ -79,6 +79,17 @@ def main() -> int:
         action="store_true",
         help="Verify all milestones and run integration checks on the combined revision",
     )
+    p_status.add_argument("--summary", action="store_true", help="Counts from global indexes only")
+    listing = sub.add_parser("list", help="Page through task metadata")
+    listing.add_argument("--milestone")
+    listing.add_argument("--pool", choices=["design", "dev", "qa"])
+    listing.add_argument("--include-done", action="store_true")
+    listing.add_argument("--offset", type=int, default=0)
+    listing.add_argument("--limit", type=int, default=50)
+    for name in ("show", "tree"):
+        sub.add_parser(name, help="Read one task or its split tree").add_argument("task_id")
+
+    p_status.add_argument("--limit", type=int, help="With --next, return only a short recommendation list")
     p_status.add_argument("--milestone", default=None, help="Milestone ID (e.g., M1)")
 
     p_status.add_argument(
@@ -170,6 +181,7 @@ def main() -> int:
                 "verify_commands",
                 "skill_fallbacks",
                 "actor_accounts",
+                "task_storage",
             }:
                 raise TaskPoolError("Unknown initialization options.")
             if args.exit_command:
@@ -191,12 +203,20 @@ def main() -> int:
             res = engine.add_task(args.actor, payload)
         elif args.cmd == "status":
             res = engine.get_status(
+                summary=args.summary,
+                limit=args.limit,
                 milestone_id=args.milestone,
                 verify_project=args.verify_project,
                 recommend=args.next or bool(args.actor or args.pool),
                 actor=args.actor,
                 pool=args.pool,
             )
+        elif args.cmd == "list":
+            res = engine.list_tasks(args.milestone, args.pool, args.include_done, args.offset, args.limit)
+        elif args.cmd == "show":
+            res = engine.show_task(args.task_id)
+        elif args.cmd == "tree":
+            res = engine.task_tree(args.task_id)
         elif args.cmd == "team":
             res = engine.team()
         elif args.cmd == "split":

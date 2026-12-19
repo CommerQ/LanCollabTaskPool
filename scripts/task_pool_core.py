@@ -23,7 +23,9 @@ from task_checks import (
     verify_command,
     worktree_root,
 )
+from task_partitions import index_entry
 from task_planning import PlanningMixin
+from task_queries import QueryMixin
 from task_setup import (
     PARTICIPANT_CHOICES,
     ProjectSetupMixin,
@@ -53,7 +55,7 @@ __all__ = [
 ]
 
 
-class TaskPoolEngine(ProjectSetupMixin, PlanningMixin, StatusMixin, TaskStorage):
+class TaskPoolEngine(ProjectSetupMixin, PlanningMixin, StatusMixin, QueryMixin, TaskStorage):
     def _resolve_actor_roles(self, cfg: dict[str, Any], actor: str) -> list[str]:
         enforce_account(cfg, actor)
         matched = []
@@ -127,6 +129,7 @@ class TaskPoolEngine(ProjectSetupMixin, PlanningMixin, StatusMixin, TaskStorage)
                 "isolation": isolation,
                 "worktree_command": wt_cmd,
                 "milestone_doc": task.get("milestone_doc"),
+                "task_doc": task.get("task_doc"),
                 "spec_doc": task.get("spec_doc") or task.get("target_doc"),
                 "required_skills": skills,
                 "conflict_warnings": [],
@@ -505,7 +508,7 @@ class TaskPoolEngine(ProjectSetupMixin, PlanningMixin, StatusMixin, TaskStorage)
                 raise TaskPoolError("Duplicate task in archive. Reconcile before approval.")
             writes = {archive: records + [t]}
             meta = {
-                "pool": t["pool"],
+                **index_entry(t),
                 "milestone_id": t["milestone_id"],
                 "finished_at": now,
                 "archive_file": rel,

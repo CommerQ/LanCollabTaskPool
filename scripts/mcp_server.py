@@ -39,6 +39,7 @@ def task_init(
     reviewer: str | None = None,
     milestone_exit_commands: list[str] | None = None,
     actor_accounts: dict[str, str] | None = None,
+    task_storage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Choose actual tool names, optionally a reviewer and project-wide milestone_exit_commands. PM is automatic. If needs_participants is returned, ask the user and retry with participants. Only the human PM approves a solo tool's work."""
     return _engine(repo_path).init_from_settings(
@@ -46,6 +47,7 @@ def task_init(
         reviewer=reviewer,
         milestone_exit_commands=milestone_exit_commands,
         actor_accounts=actor_accounts,
+        task_storage=task_storage,
         project_name=project_name,
         mode=mode,
         actor=actor,
@@ -74,15 +76,44 @@ def task_status(
     actor: str | None = None,
     pool: str | None = None,
     verify_project: bool = False,
+    summary: bool = False,
+    limit: int | None = None,
 ) -> dict[str, Any]:
-    """Get coordination and suggestions. Use verify_project for full integration tests, or milestone_id for one milestone."""
+    """Use summary alone for counts. With recommend and limit, return only suggestions. Use verify_project or milestone_id without limit for checks."""
     return _engine(repo_path).get_status(
         milestone_id=milestone_id,
         verify_project=verify_project,
+        summary=summary,
+        limit=limit,
         recommend=recommend or bool(actor or pool),
         actor=actor,
         pool=pool,
     )
+
+
+@mcp.tool()
+def task_list(
+    milestone_id: str | None = None,
+    pool: str | None = None,
+    include_done: bool = False,
+    offset: int = 0,
+    limit: int = 50,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Page through task metadata in one milestone or pool. Active only by default."""
+    return _engine(repo_path).list_tasks(milestone_id, pool, include_done, offset, limit)
+
+
+@mcp.tool()
+def task_show(task_id: str, repo_path: str | None = None) -> dict[str, Any]:
+    """Load a single open or archived task and its task_doc path."""
+    return _engine(repo_path).show_task(task_id)
+
+
+@mcp.tool()
+def task_tree(task_id: str, repo_path: str | None = None) -> dict[str, Any]:
+    """Return a split tree in preorder with depth, including archived children."""
+    return _engine(repo_path).task_tree(task_id)
 
 
 @mcp.tool()

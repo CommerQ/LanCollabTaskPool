@@ -25,7 +25,8 @@ description: LanCollabTaskPool，管理多智能体或多人协作的任务池�
 
 ## 执行任务
 
-- 先查看 `docs/tasks/RULES.md`。用 `status --next --actor <本人>` 区分可领取与待复核任务，推荐不自动领取。禁止冒用其他成员。测试人和复核人均不得是相关上游研发作者。
+- 使用 v4 分片任务池。先用 `status --summary` 查看总量，再用 `list --milestone M1 --limit 20` 分页，按 `next_offset` 继续。用 `show <ID>` 查看单项和 `task_doc`，用 `tree <ID>` 核对子任务。无需逐个打开分片。独立说明可补充实施细节，冻结交付物与当前依赖按引擎要求核验。
+- 先查看 `docs/tasks/RULES.md`。用 `status --next --actor <本人> --limit 5` 区分可领取与待复核任务，推荐不自动领取。禁止冒用其他成员。测试人和复核人均不得是相关上游研发作者。
 - 记录 `claim` 返回的 `lease_id`。本人执行 `submit`、`block`、`release`、`split` 时传 `--lease-id` 或 MCP 的 `lease_id`。重新领取后须使用新租约和新工作树，保留旧工作成果。
 - 本人持有的设计或研发任务需要拆分时，参照[拆分示例](templates/split.example.json)创建至少两个同池子任务。子任务可继续拆分。父任务等待子任务完成后再领取，预留集成改动并按原标准交审。
 - `claim` 返回租约、验收条件、技能顺序、冲突和工作树命令。检查冲突后再动工。只使用登记的本人身份。
@@ -46,9 +47,12 @@ description: LanCollabTaskPool，管理多智能体或多人协作的任务池�
 | CLI 子命令 | MCP 工具 |
 |---|---|
 | `init --project <项目> --participants Cursor` | `task_init` |
+| `status --summary` | `task_status` 传 `summary=true` |
+| `list --milestone M1 --pool dev` | `task_list` 可传 `milestone_id`、`pool`、`limit`、`offset`、`include_done` |
+| `show <ID>` / `tree <ID>` | `task_show` / `task_tree` 传 `task_id` |
 | `status --milestone M1` | `task_status` |
 | `status --verify-project` | `task_status` 传 `verify_project=true` |
-| `status --next --actor <本人> --pool dev` | `task_status` 传 `recommend=true`，可选 `actor`、`pool` |
+| `status --next --actor <本人> --pool dev` | `task_status` 传 `recommend=true`，可选 `actor`、`pool`、`limit`（只返回建议，不执行验收） |
 | `team` | `task_team`（只读，回显实际分工 JSON） |
 | `split <ID> --actor <成员> --file <子任务数组.json>` | `task_split` 传 `children` 数组 |
 | `add --actor <成员> --file <任务.json>` | `task_add` |

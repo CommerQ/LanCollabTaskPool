@@ -187,11 +187,11 @@ class TaskPoolCoreTests(unittest.TestCase):
             e.init_from_settings("Demo", mode="brownfield")
             e._write_json(prefs, {"participants": ["Cursor"]})
             self.assertEqual(e.get_status()["participants"], ["OpenCode"])
-            before = e.open_path.read_bytes()
+            before = e.index_path.read_bytes()
             e.init_from_settings(
                 "Demo", mode="brownfield", actor="PM", force=True, participants=["Codex", "Cursor"]
             )
-            self.assertEqual(before, e.open_path.read_bytes())
+            self.assertEqual(before, e.index_path.read_bytes())
             self.assertEqual(e.get_status()["participants"], ["Codex", "Cursor"])
             e.claim_task("DES-AUDIT-001", "Cursor")
             with self.assertRaisesRegex(TaskPoolError, "active tasks"):
@@ -230,7 +230,7 @@ class TaskPoolCoreTests(unittest.TestCase):
 
     def test_brownfield_seed_and_duplicate_init_guard(self):
         self.engine.init_project("LanCollabTaskPool", participants=["all"], mode="brownfield")
-        tasks = json.loads((self.repo / "docs/tasks/tasks.open.json").read_text(encoding="utf-8"))
+        tasks = self.engine._load_state()[1]
         self.assertEqual(tasks[0]["id"], "DES-AUDIT-001")
         with self.assertRaises(TaskPoolError):
             self.engine.init_project("LanCollabTaskPool", participants=["all"], mode="brownfield")
@@ -255,10 +255,10 @@ class TaskPoolGuardTests(unittest.TestCase):
             {n for r in cfg["roles"].values() for n in r["names"]},
             {"Codex", "PM", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy"},
         )
-        old = e.open_path.read_bytes()
+        old = e.index_path.read_bytes()
         self.assertEqual(e.get_status(recommend=True)["next"][0]["candidates"], ["CodeBuddy", "Cursor"])
         self.assertEqual(e.get_status(recommend=True, actor="Codex")["next"], [])
-        self.assertEqual(old, e.open_path.read_bytes())
+        self.assertEqual(old, e.index_path.read_bytes())
         with self.assertRaisesRegex(TaskPoolError, "independent"):
             e.claim_task("DES-001", "Codex")
         e.init_project("Demo", force=True, roles={"reviewer": ["Codex", "Cursor"]})
@@ -276,7 +276,7 @@ class TaskPoolGuardTests(unittest.TestCase):
             ]
 
         first = children("A", "B")
-        old = e.open_path.read_bytes()
+        old = e.index_path.read_bytes()
         for actor, items in [
             ("Cursor", first),
             ("CodeBuddy", children("A", "A")),
@@ -285,7 +285,7 @@ class TaskPoolGuardTests(unittest.TestCase):
         ]:
             with self.assertRaises(TaskPoolError):
                 e.split_task("DES-001", actor, items)
-            self.assertEqual(old, e.open_path.read_bytes())
+            self.assertEqual(old, e.index_path.read_bytes())
         e.split_task("DES-001", "CodeBuddy", first)
         with self.assertRaisesRegex(TaskPoolError, "required"):
             e.triage_task("DES-001", "PM", depends_on=[])
@@ -349,7 +349,7 @@ class TaskPoolGuardTests(unittest.TestCase):
         self._submit()
         self._approve()
         e.unblock_task("DES-X", "PM")
-        self.assertEqual(e._find_open_task(e._read_json(e.open_path), "DES-X")["status"], "pending")
+        self.assertEqual(e._find_open_task(e._load_state()[1], "DES-X")["status"], "pending")
 
     def test_add_rejects_duplicate_id(self):
         self.engine.init_project(
@@ -429,7 +429,7 @@ class TaskPoolGuardTests(unittest.TestCase):
             "LanCollabTaskPool", participants=["all"], mode="greenfield", actor="Codex"
         )
         self.engine.claim_task("DES-001", "CodeBuddy")
-        open_path = self.repo / "docs/tasks/tasks.open.json"
+        open_path = self.engine._part_path("M0", 1)
         tasks = json.loads(open_path.read_text(encoding="utf-8"))
         tasks[0]["claimed_at"] = "2000-01-01T00:00:00Z"
         open_path.write_text(json.dumps(tasks, ensure_ascii=False), encoding="utf-8")
@@ -514,7 +514,7 @@ class TaskPoolGuardTests(unittest.TestCase):
         task = e._find_open_task(tasks, "DES-001")
         self.assertTrue(task["review_policy"].startswith("v2:"))
         task["review_policy"] = e._policy_hash(cfg)
-        e._write_json(e.open_path, tasks)
+        e._save_state(tasks, {})
         self.assertEqual(self._approve()["status"], "done")
 
     def test_bound_pm_checks_real_account_and_rejects_mismatch(self):
@@ -642,7 +642,7 @@ except TaskPoolError as exc:
         original = self.engine._write_json
 
         def interrupt(path, value):
-            if path == self.engine.open_path:
+            if path == self.engine.index_path:
                 raise OSError("simulated crash")
             return original(path, value)
 
@@ -652,11 +652,19 @@ except TaskPoolError as exc:
         restarted = TaskPoolEngine(self.repo)
         self.assertEqual(restarted.get_status()["done_count"], 1)
         self.assertFalse(restarted.journal.exists())
+        archived = restarted.show_task("DES-001")
+        self.assertEqual(archived["status"], "done")
+        self.assertFalse(restarted._part_path("M0", 1).exists())
+        self.assertEqual(restarted.list_tasks("M0", include_done=True)["tasks"][0]["status"], "done")
+        doc = self.repo / archived["task_doc"]
+        doc.write_text("retained notes", encoding="utf8")
         restarted.init_project("Demo", force=True)
         self.assertEqual(restarted.get_status()["open_count"], 1)
         self.assertEqual(len(restarted._read_json(restarted.archive_dir / "done.M0.json")), 1)
         restarted.reject_task("DES-001", "Codex", "update")
         self.assertEqual(restarted.get_status()["open_count"], 2)
+        self.assertEqual(restarted.show_task("DES-001")["task_doc"], archived["task_doc"])
+        self.assertEqual(doc.read_text("utf8"), "retained notes")
 
     def test_verification_unlocks_and_rechecks_owner(self):
         self._seed(verify_commands={"system_design": ["git --version"]})
@@ -844,6 +852,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
                 {
                     "id": tid,
                     "depends_on": ["DES-001"],
+                    "milestone_id": "M2" if tid == "DEV-B" else "M1",
                     "files_likely_touched": paths,
                     "acceptance_criteria": ["a"],
                 },
@@ -1030,7 +1039,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
     def test_same_actor_old_lease_and_worktree(self):
         self._prepare_dev_claim()
         e = self.engine
-        old = e._find_open_task(e._read_json(e.open_path), "DEV-001")["lease_id"]
+        old = e._find_open_task(e._load_state()[1], "DEV-001")["lease_id"]
         wt = self._make_worktree("DEV-001")
         e.release_task("DEV-001", "Cursor")
         new = e.claim_task("DEV-001", "Cursor")
@@ -1092,9 +1101,10 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         done = self.engine.done_task("DEV-001", "Codex", "ok")
         self.assertEqual(done["spawned_task"], "QA-001")
 
-        open_tasks = json.loads((self.repo / "docs/tasks/tasks.open.json").read_text(encoding="utf-8"))
+        open_tasks = self.engine._load_state()[1]
         qa = next(t for t in open_tasks if t["id"] == "QA-001")
         self.assertEqual(qa["pool"], "qa")
+        self.assertTrue((self.repo / qa["task_doc"]).is_file())
         self.assertEqual(qa["depends_on"], ["DEV-001"])
         self.assertEqual(qa["status"], "pending")
         with self.assertRaisesRegex(TaskPoolError, "own"):
@@ -1232,10 +1242,10 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
     def test_submit_rejects_branch_modifying_task_json(self):
         self._prepare_dev_claim()
         wt = self._make_worktree("DEV-001")
-        tj = wt / "docs" / "tasks" / "tasks.open.json"
+        tj = wt / "docs" / "tasks" / "tasks.index.json"
         tj.parent.mkdir(parents=True, exist_ok=True)
         tj.write_text("[]\n", encoding="utf-8")
-        _run_git(wt, "add", "docs/tasks/tasks.open.json")
+        _run_git(wt, "add", "docs/tasks/tasks.index.json")
 
         _write_evidence_file(wt, _dev_evidence(), "dev_evidence.json")
         _commit(wt)
@@ -1284,7 +1294,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         }
         for check, expected in zip(
             evidence["criteria_checks"],
-            self.engine._read_json(self.engine.open_path)[0]["acceptance_criteria"],
+            self.engine._load_state()[1][0]["acceptance_criteria"],
         ):
             check["criterion"] = expected
         evidence["skill_runs"] = _runs("brownfield_audit")

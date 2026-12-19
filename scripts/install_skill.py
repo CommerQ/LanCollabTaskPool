@@ -48,6 +48,9 @@ FILES = [
     "scripts/task_pool.py",
     "scripts/task_pool_core.py",
     "scripts/task_storage.py",
+    "scripts/task_partitions.py",
+    "scripts/task_queries.py",
+    "tests/test_partitions.py",
     "scripts/task_setup.py",
     "scripts/task_planning.py",
     "scripts/task_status.py",
@@ -62,7 +65,7 @@ FILES = [
     "templates/RULES.md",
     "templates/TASK-00-WBS.md",
     "templates/tasks.json",
-    "templates/tasks.open.json",
+    "templates/tasks.index.json",
     "templates/tasks.done.index.json",
     "templates/specs/TASK-SPEC.template.md",
     "templates/milestones/M1-milestone.template.md",
@@ -189,6 +192,10 @@ def smoke(root):
                 info["participants"] != ["CodeBuddy"] or info["role_members"]["reviewer"] != ["PM"]
             ):
                 raise RuntimeError("Unexpected solo approval policy")
+            summary = json.loads(run(repo, cli, "status", "--summary"))
+            seed_data = json.loads(run(repo, cli, "show", seed))
+            if summary["open_count"] != 1 or not (repo / seed_data["task_doc"]).is_file():
+                raise RuntimeError("Missing seed task or task document")
             suggestion = json.loads(run(repo, cli, "status", "--next"))["next"][0]
             if (
                 suggestion["task_id"] != seed
@@ -222,6 +229,10 @@ def smoke(root):
                     "--file",
                     str(payload),
                 )
+                tree = json.loads(run(repo, cli, "tree", seed))
+                page = json.loads(run(repo, cli, "list", "--milestone", "M0"))
+                if len(tree["nodes"]) != 3 or page["total"] != 3:
+                    raise RuntimeError("Unexpected split tree or milestone listing")
                 result = json.loads(run(repo, cli, "status", "--next", "--actor", "Cursor"))
                 if [t["task_id"] for t in result["next"]] != ["DES-A", "DES-B"]:
                     raise RuntimeError("Unexpected split or recommendation result")

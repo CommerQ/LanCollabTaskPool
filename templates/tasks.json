@@ -1,5 +1,10 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
+  "task_storage": {
+    "max_tasks_per_file": 50,
+    "auto_partition": true,
+    "auto_create_task_doc": true
+  },
   "project_name": "LanCollabTaskPool",
   "project_mode": "greenfield",
   "workspace_policy": {

@@ -44,7 +44,7 @@ class PlanningMixin:
         for t in open_tasks:
             if t["id"] == task_id:
                 return t
-        raise TaskPoolError(f"Active task '{task_id}' not found in tasks.open.json.")
+        raise TaskPoolError(f"Active task '{task_id}' not found in the active task index.")
 
     def add_task(self, actor: str, task_payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(task_payload, dict):
@@ -211,6 +211,12 @@ class PlanningMixin:
             raise TaskPoolError("Invalid lease duration.")
         if pool == "design":
             doc = design_path(self.repo_root, task)
+            if doc.is_relative_to(self.milestones_dir):
+                parts = doc.relative_to(self.milestones_dir).parts
+                if len(parts) == 3 and parts[1].lower() in ("design", "dev", "qa"):
+                    raise TaskPoolError(
+                        "Task brief directories are reserved. Choose a separate design document."
+                    )
             if any(
                 t["pool"] == "design" and t["id"] != tid and design_path(self.repo_root, t) == doc
                 for t in tasks
@@ -307,6 +313,9 @@ class PlanningMixin:
                     "pool",
                     "milestone_id",
                     "finished_at",
+                    "task_doc",
+                    "child_ids",
+                    "parent_id",
                     "depends_on",
                     "completion_id",
                     "dependency_versions",
