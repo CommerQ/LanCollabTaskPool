@@ -61,7 +61,7 @@ class PlanningMixin:
             self._save_state(open_tasks, done_index)
             return {"status": "added", "task": task}
 
-    def _build_task(self, cfg, actor, task_payload, open_tasks, done_index):
+    def _build_task(self, cfg, actor, task_payload, open_tasks, done_index, *, design_docs=None):
         pool = task_payload.get("pool", "dev")
         if len(cfg.get("participants", [])) == 1 and (
             pool == "qa" or task_payload.get("on_done_spawn") is not None
@@ -121,7 +121,7 @@ class PlanningMixin:
         if not task["acceptance_criteria"]:
             raise TaskPoolError(f"Task '{tid}' must define non-empty 'acceptance_criteria'.")
 
-        self._validate_definition(cfg, task, open_tasks, done_index)
+        self._validate_definition(cfg, task, open_tasks, done_index, design_docs=design_docs)
         if pool == "qa":
             dev_ids = {t["id"] for t in open_tasks if t["pool"] == "dev"} | {
                 tid for tid, meta in done_index.items() if meta["pool"] == "dev"
@@ -194,7 +194,7 @@ class PlanningMixin:
 
     # ---------- 3. CLAIM & RELEASE (With Conflict Warning & Lease TTL) ----------
 
-    def _validate_definition(self, cfg, task, tasks, index):
+    def _validate_definition(self, cfg, task, tasks, index, *, design_docs=None):
         pool = task["pool"]
         tid = task["id"]
         if (
@@ -217,10 +217,19 @@ class PlanningMixin:
                     raise TaskPoolError(
                         "Task brief directories are reserved. Choose a separate design document."
                     )
-            if any(
-                t["pool"] == "design" and t["id"] != tid and design_path(self.repo_root, t) == doc
-                for t in tasks
+            if doc.is_relative_to(self.tasks_dir / "baseline") or doc.is_relative_to(
+                self.tasks_dir / "migrations"
             ):
+                raise TaskPoolError("Baseline and migration reports cannot be design targets.")
+            if design_docs is None:
+                assigned = any(
+                    t["pool"] == "design" and t["id"] != tid and design_path(self.repo_root, t) == doc
+                    for t in tasks
+                )
+            else:
+                assigned = doc in design_docs
+                design_docs.add(doc)
+            if assigned:
                 raise TaskPoolError("Design document already assigned.")
             if any(
                 v.get("frozen_doc") and local_path(self.repo_root, v["frozen_doc"]) == doc

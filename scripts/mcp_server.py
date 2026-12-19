@@ -26,6 +26,14 @@ def _engine(repo_path: str | None = None) -> TaskPoolEngine:
 
 
 @mcp.tool()
+def task_takeover(
+    operation: str, options: dict[str, Any] | None = None, repo_path: str | None = None
+) -> dict[str, Any]:
+    """scan(kind?, offset?, limit?, scan_id?), reconcile(scan_id,actor,items?,previous?), plan(report,actor,proposed?), apply(plan_id,actor,decision?,notes?,pm_confirmation?). Read takeover guide first. Explicit human PM confirmation required."""
+    return _engine(repo_path).takeover(operation, options or {})
+
+
+@mcp.tool()
 def task_init(
     project_name: str,
     mode: str = "greenfield",

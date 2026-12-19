@@ -43,6 +43,39 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("whoami", help="Print the effective OS account for optional actor bindings")
+    for group, commands in (("baseline", ("scan", "reconcile")), ("migrate", ("plan", "apply"))):
+        operations = sub.add_parser(group).add_subparsers(dest="operation", required=True)
+        for operation in commands:
+            command = operations.add_parser(operation)
+            if operation != "scan":
+                command.add_argument("--actor", required=True)
+            if operation in ("scan", "reconcile"):
+                command.add_argument("--offset", type=int, default=0)
+                command.add_argument("--limit", type=int)
+            if operation in ("reconcile", "plan"):
+                command.add_argument("--file", help="JSON array of observations or proposed tasks")
+            if operation == "scan":
+                command.add_argument("--scan-id", help="Page through a saved inventory")
+                command.add_argument(
+                    "--kind", choices=("criteria", "design", "code", "test", "history", "evidence", "other")
+                )
+            elif operation == "reconcile":
+                command.add_argument("scan_id")
+                command.add_argument("--previous")
+            elif operation == "plan":
+                command.add_argument("report")
+            else:
+                command.add_argument("plan_id")
+                command.add_argument("--offset", type=int, default=0)
+                command.add_argument("--limit", type=int, default=5)
+                command.add_argument(
+                    "--decision",
+                    choices=("inspect", "review", "approve", "reject", "apply"),
+                    default="apply",
+                )
+                command.add_argument("--notes")
+                command.add_argument("--pm-confirmation")
+
     # init
     p_init = sub.add_parser("init", help="Bootstrap docs/tasks/ structure and seed task")
     p_init.add_argument("--project", required=True, help="Project name")
@@ -171,7 +204,18 @@ def main() -> int:
             print(json.dumps({"account": current_account()}, ensure_ascii=False))
             return 0
         engine = TaskPoolEngine(repo_root=Path(args.repo) if args.repo else None)
-        if args.cmd == "init":
+        if args.cmd in ("baseline", "migrate"):
+            options = {
+                k: v
+                for k, v in vars(args).items()
+                if k not in {"cmd", "operation", "repo", "file"} and v is not None
+            }
+            if getattr(args, "file", None):
+                options["items" if args.operation == "reconcile" else "proposed"] = json.loads(
+                    Path(args.file).read_text("utf-8-sig")
+                )
+            res = engine.takeover(args.operation, options)
+        elif args.cmd == "init":
             options = json.loads(Path(args.config).read_text("utf-8-sig")) if args.config else {}
             if not isinstance(options, dict) or set(options) - {
                 "roles",

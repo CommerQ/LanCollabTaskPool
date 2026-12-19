@@ -9,6 +9,7 @@ import re
 import uuid
 from typing import Any
 
+from task_baseline import BaselineMixin
 from task_checks import (
     TaskPoolError,
     check_merged,
@@ -23,6 +24,7 @@ from task_checks import (
     verify_command,
     worktree_root,
 )
+from task_migration import MigrationMixin
 from task_partitions import index_entry
 from task_planning import PlanningMixin
 from task_queries import QueryMixin
@@ -55,7 +57,9 @@ __all__ = [
 ]
 
 
-class TaskPoolEngine(ProjectSetupMixin, PlanningMixin, StatusMixin, QueryMixin, TaskStorage):
+class TaskPoolEngine(
+    ProjectSetupMixin, PlanningMixin, StatusMixin, QueryMixin, BaselineMixin, MigrationMixin, TaskStorage
+):
     def _resolve_actor_roles(self, cfg: dict[str, Any], actor: str) -> list[str]:
         enforce_account(cfg, actor)
         matched = []
