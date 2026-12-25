@@ -70,6 +70,8 @@ class WaitLoopTests(unittest.TestCase):
         self.assertIn("architect", watch["roles"])
         self.assertIn("developer", watch["roles"])
         self.assertTrue(any(item["task_id"] == "DES-001" for item in watch["ready"]))
+        self.assertTrue(any(item["action"] == "add_batch" for item in watch["ready"]))
+        self.assertEqual(watch["ready"][0]["action"], "add_batch")
 
     def test_unrelated_ready_work_keeps_continue_while_one_item_waits(self):
         self._finish_seed_prereq()
@@ -106,10 +108,9 @@ class WaitLoopTests(unittest.TestCase):
             write_design(self.repo, "DES-002", "Cursor", "docs/architecture/m1.md", ["contract"]),
         )
         watch = self.engine.watch("Cursor")
-        self.assertEqual(watch["action"], "waiting")
-        self.assertEqual(watch["wait"]["actor"], "Cursor")
-        self.assertTrue({"DES-001", "DES-002"} & set(watch["wait"]["waiting_on"]))
-        self.assertIn("OpenCode", watch["text"])
+        self.assertEqual(watch["action"], "continue")
+        self.assertTrue(any(item["action"] == "add_batch" for item in watch["ready"]))
+        self.assertFalse(any(item["action"] in {"resume", "claim"} for item in watch["ready"]))
         self.assertTrue((self.repo / ".lan-collab/state/waits.json").is_file())
         reviewer = self.engine.watch("OpenCode")
         self.assertEqual(reviewer["action"], "continue")
@@ -168,6 +169,37 @@ class WaitLoopTests(unittest.TestCase):
         self.assertEqual(self.engine.show_task("DES-001")["status"], "in_progress")
         self.assertEqual(self.engine.show_task("DES-001")["owner"], "Cursor")
 
+    def test_empty_queue_keeps_architect_adding_and_others_waiting(self):
+        self._finish_seed_prereq()
+        self.engine.claim_task("DES-001", "Cursor")
+        overview = self.repo / "docs/architecture/overview.md"
+        overview.parent.mkdir(parents=True, exist_ok=True)
+        overview.write_text("# overview\n", encoding="utf8")
+        seed = self.engine.show_task("DES-001")
+        self.engine.submit_task(
+            "DES-001",
+            "Cursor",
+            write_design(self.repo, "DES-001", "Cursor", "docs/architecture/overview.md", seed["acceptance_criteria"]),
+        )
+        self.engine.done_task("DES-001", "OpenCode", "ok")
+        self.engine.claim_task("DES-002", "Cursor")
+        self.engine.submit_task(
+            "DES-002",
+            "Cursor",
+            write_design(self.repo, "DES-002", "Cursor", "docs/architecture/m1.md", ["contract"]),
+        )
+        self.engine.done_task("DES-002", "OpenCode", "ok")
+        architect = self.engine.watch("Cursor")
+        self.assertEqual(architect["action"], "continue")
+        self.assertTrue(any(item["action"] == "add_batch" for item in architect["ready"]))
+        self.assertNotIn("阶段关闭需要用户决定", architect.get("reason") or "")
+        reviewer = self.engine.watch("OpenCode")
+        self.assertEqual(reviewer["action"], "waiting")
+        self.assertEqual(reviewer["wait"]["waiting_for"], "Cursor")
+        self.assertIn("Cursor", reviewer["text"])
+        self.assertIn("用户决定", reviewer["wait"]["because"])
+        self.assertNotEqual(reviewer["action"], "blocked")
+
     def test_explicit_wait_and_user_block(self):
         recorded = self.engine.wait_for(
             "Cursor",
@@ -186,10 +218,25 @@ class WaitLoopTests(unittest.TestCase):
         watch = self.engine.watch("OpenCode")
         self.assertEqual(watch["action"], "blocked")
         self.assertIn("用户", watch["text"])
+        cleared = self.engine.clear_wait("OpenCode")
+        self.assertEqual(cleared["status"], "cleared")
+        resumed = self.engine.watch("OpenCode")
+        self.assertNotEqual(resumed["action"], "blocked")
 
     def test_unknown_actor_is_blocked(self):
         with self.assertRaisesRegex(TaskPoolError, "Unknown actor"):
             self.engine.watch("Nobody")
+
+    def test_blocked_task_keeps_owner_waiting(self):
+        claimed = self.engine.claim_task("DES-001", "Cursor")
+        self.engine.block_task("DES-001", "Cursor", "need a product decision", lease_id=claimed["lease_id"])
+        watch = self.engine.watch("Cursor")
+        self.assertEqual(watch["action"], "continue")
+        self.assertTrue(any(item["action"] == "add_batch" for item in watch["ready"]))
+        self.engine.unblock_task("DES-001", "OpenCode", "scope confirmed")
+        resumed = self.engine.watch("Cursor")
+        self.assertEqual(resumed["action"], "continue")
+        self.assertTrue(any(item["action"] == "resume" and item["task_id"] == "DES-001" for item in resumed["ready"]))
 
     def test_cli_watch_requires_actor_and_returns_action(self):
         run = subprocess.run(

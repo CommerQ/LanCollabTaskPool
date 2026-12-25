@@ -101,7 +101,7 @@ def task_status(
     limit: int | None = None,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Use summary alone for counts. human=true returns stage progress with capped file samples. batch=true lists claimable work. watch=true needs actor and returns continue, waiting or blocked. actor or pool without watch returns the recommend page. Overview pages 20 rows; recommend defaults to 5."""
+    """Use summary alone for counts. human=true returns stage progress with capped file samples. batch=true lists claimable work. watch=true needs actor and returns continue, waiting or blocked. Architect watch may include add_batch even when claimable work exists. Review may appear as merge until the submitted commit is on the integration branch. actor or pool without watch returns the recommend page. Overview pages 20 rows; recommend defaults to 5."""
     engine = _engine(repo_path)
     if human:
         return engine.human_status()
@@ -302,10 +302,14 @@ def task_wait(
     waiting_on: list[str] | None = None,
     until: str | None = None,
     because: str = "",
+    clear: bool = False,
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Register that this actor is waiting for ledger conditions. until is done, settled, merged, claimable or user."""
-    return _engine(repo_path).wait_for(actor, waiting_on=waiting_on, until=until, because=because)
+    """Register that this actor is waiting for ledger conditions. until is done, settled, merged, claimable or user. clear=true removes this actor's wait after the user decides."""
+    engine = _engine(repo_path)
+    if clear:
+        return engine.clear_wait(actor)
+    return engine.wait_for(actor, waiting_on=waiting_on, until=until, because=because)
 
 
 @mcp.tool()

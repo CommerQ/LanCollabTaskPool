@@ -123,7 +123,7 @@ def main() -> int:
     p_status.add_argument("--summary", action="store_true", help="Counts from global indexes only")
     p_status.add_argument("--human", action="store_true", help="User-facing stage progress in plain language")
     p_status.add_argument("--batch", action="store_true", help="List the next batch of claimable tasks")
-    p_status.add_argument("--watch", action="store_true", help="Return continue, waiting or blocked for one actor")
+    p_status.add_argument("--watch", action="store_true", help="Return continue, waiting or blocked for one actor; architect may get add_batch, unmerged review may get merge")
     p_status.add_argument("--offset", type=int, default=0, help="Overview page offset; default page size is 20")
     listing = sub.add_parser("list", help="Page through task metadata")
     listing.add_argument("--milestone")
@@ -230,6 +230,7 @@ def main() -> int:
     p_wait.add_argument("--for", dest="waiting_on", action="append", default=[], help="Task ID being waited on")
     p_wait.add_argument("--until", choices=["done", "settled", "merged", "claimable", "user"])
     p_wait.add_argument("--because", default="")
+    p_wait.add_argument("--clear", action="store_true", help="Clear this actor's wait record after the user decides")
 
     for command in (p_split, p_rel, p_blk, p_sub, p_renew):
         command.add_argument("--lease-id", help="Lease ID returned by claim (required for repeat claims)")
@@ -361,9 +362,12 @@ def main() -> int:
         elif args.cmd == "reject":
             res = engine.reject_task(args.task_id, args.actor, reason=args.reason)
         elif args.cmd == "wait":
-            res = engine.wait_for(
-                args.actor, waiting_on=args.waiting_on, until=args.until, because=args.because
-            )
+            if args.clear:
+                res = engine.clear_wait(args.actor)
+            else:
+                res = engine.wait_for(
+                    args.actor, waiting_on=args.waiting_on, until=args.until, because=args.because
+                )
         else:
             raise TaskPoolError(f"Unsupported command: {args.cmd}")
 

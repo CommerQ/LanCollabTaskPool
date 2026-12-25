@@ -7,8 +7,9 @@
 | `init --project <项目> --participants Cursor` | `task_init` |
 | `status --human` | `task_status` 传 `human=true`，给用户看的阶段结论 |
 | `status --batch --actor <本人>` | `task_status` 传 `batch=true`，默认最多 5 条 |
-| `status --actor <本人> --watch` | `task_status` 传 `watch=true` 和 `actor`，返回 `continue`、`waiting` 或 `blocked` |
+| `status --actor <本人> --watch` | `task_status` 传 `watch=true` 和 `actor`，返回 `continue`、`waiting` 或 `blocked`。编排者无续做时 `ready` 含 `add_batch`。未合入的待审研发/QA 给出 `merge` |
 | `wait --actor <本人> --for <ID> --until settled` | `task_wait` |
+| `wait --actor <本人> --clear` | `task_wait` 传 `clear=true`，用户决定后清除等待 |
 | `add-batch --actor <编排者> --file <任务数组.json>` | `task_add_batch` |
 | `claim-next --actor <本人> [--limit 5]` | `task_claim_next`，默认最多 5 项 |
 | `status --summary` | `task_status` 传 `summary=true` |

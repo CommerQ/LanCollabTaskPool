@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from task_checks import TaskPoolError, check_merged, content, git, strings, verify_command, worktree_dirty
+from task_checks import TaskPoolError, TaskPoolReclaimRequired, check_merged, content, git, strings, verify_command, worktree_dirty
 from task_storage import file_lock, parse_iso, utc_now_iso
 
 
@@ -69,7 +69,7 @@ class StatusMixin:
                         raise TaskPoolError(f"Invalid routing_hints for {route}")
                     candidates = [n for n in dict.fromkeys(order + candidates) if n in candidates]
                 elif t["status"] == "in_review":
-                    action = "review"
+                    action = "merge" if self._needs_merge(cfg, t) else "review"
                     self._ready(cfg, t, tasks, index, archives)
                     authors = self._qa_authors(t, index, archives)
                     if t["owner"] in authors:
@@ -289,7 +289,8 @@ class StatusMixin:
         for t in open_tasks:
             if t["status"] == "in_progress" and t.get("claimed_at"):
                 claimed_dt = parse_iso(t["claimed_at"])
-                if (now_dt - claimed_dt).total_seconds() > t.get("lease_hours", 4) * 3600:
+                lease_hours = t.get("lease_hours") or cfg.get("workspace_policy", {}).get("default_lease_hours", 12)
+                if (now_dt - claimed_dt).total_seconds() > lease_hours * 3600:
                     expired_leases.append(
                         {"id": t["id"], "owner": t["owner"], "claimed_at": t["claimed_at"]}
                     )
@@ -485,7 +486,7 @@ class StatusMixin:
         design_open = [t for t in open_tasks if t["pool"] == "design"]
         dev_open = [t for t in open_tasks if t["pool"] == "dev"]
         qa_open = [t for t in open_tasks if t["pool"] == "qa"]
-        if not git_ready or not commands:
+        if not git_ready:
             stage, name = 0, "立项"
         elif design_open:
             stage, name = 1, "契约设计"
@@ -600,21 +601,51 @@ class StatusMixin:
                     allowed.append(item)
         return allowed or ["核对自己已提交的证据"]
 
+    def _needs_merge(self, cfg, task):
+        if cfg.get("pools", {}).get(task.get("pool"), {}).get("isolation") != "git_worktree":
+            return False
+        if not task.get("submitted_commit") or not task.get("base_branch"):
+            return True
+        try:
+            check_merged(self.repo_root, task)
+        except TaskPoolError:
+            return True
+        return False
+
+    def _owned_action(self, cfg, task, tasks, index):
+        try:
+            self._ready(cfg, task, tasks, index)
+        except TaskPoolReclaimRequired:
+            return "reclaim"
+        except TaskPoolError:
+            pass
+        return "resume"
+
     def _primary_ready(self, cfg, tasks, index, actor):
         ready = []
         for task in tasks:
             if task.get("owner") == actor and task["status"] == "in_progress":
                 ready.append(
                     {
-                        "action": "resume",
+                        "action": self._owned_action(cfg, task, tasks, index),
                         "task_id": task["id"],
                         "pool": task["pool"],
                         "lease_id": task.get("lease_id"),
                         "title": task.get("title", ""),
                     }
                 )
+        roles = self._role_names(cfg, actor)
+        if self._can_add_batch(cfg, roles) and not any(item.get("action") in ("resume", "reclaim") for item in ready):
+            ready.append(
+                {
+                    "action": "add_batch",
+                    "task_id": "",
+                    "pool": "",
+                    "title": "排入下一批任务",
+                }
+            )
         recommended = self._recommend(cfg, tasks, index, None, actor, None)
-        seen = {item["task_id"] for item in ready}
+        seen = {item["task_id"] for item in ready if item.get("task_id")}
         for item in recommended.get("next", []):
             if item["task_id"] in seen:
                 continue
@@ -627,7 +658,6 @@ class StatusMixin:
                 }
             )
             seen.add(item["task_id"])
-        roles = self._role_names(cfg, actor)
         if "architect" in roles or "reviewer" in roles or "product" in roles:
             for task in tasks:
                 if task["id"] in seen:
@@ -643,13 +673,26 @@ class StatusMixin:
                     )
         return ready
 
+    def _can_add_batch(self, cfg, roles):
+        commands = cfg.get("roles", {}).get("architect", {}).get("commands", [])
+        return "architect" in roles and "add" in commands
+
+    def _watch_ready(self, ready):
+        visible = list(ready[:5])
+        batch = next((item for item in ready if item.get("action") == "add_batch"), None)
+        if batch and batch not in visible:
+            kept = [item for item in ready if item.get("action") in ("resume", "reclaim")]
+            rest = [item for item in ready if item is not batch and item not in kept]
+            visible = (kept + [batch] + rest)[:5]
+        return visible
+
     def _wait_satisfied(self, cfg, record, tasks, index):
         until = record.get("until") or "done"
         waiting_on = record.get("waiting_on") or []
         if until == "user":
             return False
         if not waiting_on:
-            return False
+            return bool(tasks)
         open_map = {task["id"]: task for task in tasks}
         for tid in waiting_on:
             task = open_map.get(tid)
@@ -688,6 +731,18 @@ class StatusMixin:
             if "done" in role.get("commands", []):
                 reviewers.extend(role.get("names", []))
         reviewers = [name for name in dict.fromkeys(reviewers) if name != actor]
+        own_blocked = [task["id"] for task in tasks if task["status"] == "blocked" and task.get("owner") == actor]
+        if own_blocked:
+            return {
+                "actor": actor,
+                "status": "waiting",
+                "waiting_on": own_blocked,
+                "until": "settled",
+                "because": "任务已阻塞，等待解阻后再继续",
+                "waiting_for": "复核人或产品负责人",
+                "allowed": self._allowed_while_waiting(roles),
+                "resume_when": "阻塞任务被 unblock",
+            }
         own_review = [
             task["id"]
             for task in tasks
@@ -759,10 +814,31 @@ class StatusMixin:
             }
         return None
 
+    def _idle_wait(self, cfg, tasks, index, actor, roles):
+        record = self._infer_wait(cfg, tasks, index, actor, roles)
+        if record:
+            return record
+        architects = cfg.get("roles", {}).get("architect", {}).get("names") or []
+        who = "、".join(architects) or "编排者"
+        return {
+            "actor": actor,
+            "status": "waiting",
+            "waiting_on": [],
+            "until": "done",
+            "because": "当前没有未结任务，等待编排者排入下一批；阶段关闭仍由用户决定",
+            "waiting_for": who,
+            "allowed": self._allowed_while_waiting(roles),
+            "resume_when": "出现未结任务",
+        }
+
     def _watch_text(self, action, actor, roles, ready, wait, reason):
         labels = "、".join(self.ROLE_LABELS.get(role, role) for role in roles) or "成员"
         if action == "continue":
-            current = "、".join(f"{item['action']} {item['task_id']}" for item in ready[:5]) or "继续当前工作"
+            parts = []
+            for item in ready[:5]:
+                task_id = item.get("task_id") or ""
+                parts.append(f"{item['action']} {task_id}".strip() if task_id else item.get("title") or item["action"])
+            current = "、".join(parts) or "继续当前工作"
             return f"{actor} 是{labels}，现在可以继续：{current}。"
         if action == "waiting":
             who = wait.get("waiting_for") or "其他成员"
@@ -817,78 +893,90 @@ class StatusMixin:
             self._save_state(tasks, index, {self.waits_path: waits})
             return record
 
+    def clear_wait(self, actor):
+        if not actor:
+            raise TaskPoolError("Clearing a wait requires --actor.")
+        if not self.config_path.exists() and not self.journal.exists():
+            raise TaskPoolError(f"Task pool not initialized in {self.repo_root}.")
+        with file_lock(self.lock_path):
+            cfg, tasks, index = self._load_state()
+            self._authorize(cfg, actor, "status")
+            waits = self._read_waits()
+            record = waits.pop(actor, None)
+            if record is not None:
+                self._save_state(tasks, index, {self.waits_path: waits})
+            return {"status": "cleared" if record else "noop", "actor": actor, "wait": record}
+
     def watch(self, actor):
         if not actor:
             raise TaskPoolError("Watch requires --actor.")
         if not self.config_path.exists() and not self.journal.exists():
             raise TaskPoolError(f"Task pool not initialized in {self.repo_root}.")
+        # Phase 1: consistent snapshot and authorization under a short lock.
         with file_lock(self.lock_path):
             cfg, tasks, index = self._load_state()
             roles = self._role_names(cfg, actor)
             self._authorize(cfg, actor, "status")
-            ready = self._primary_ready(cfg, tasks, index, actor)
-            waits = self._read_waits()
-            record = waits.get(actor)
-            git_ready = True
-            try:
-                git(self.repo_root, "rev-parse", "--verify", "HEAD")
-            except TaskPoolError:
-                git_ready = False
-            if record and record.get("until") == "user":
-                action, reason = "blocked", record.get("because") or "等待用户决定"
-            elif not git_ready and any(item.get("pool") in ("dev", "qa") for item in ready):
-                action, reason, ready = "blocked", "仓库还没有初始提交", []
-            elif ready:
-                action, reason = "continue", ""
-                if record and self._wait_satisfied(cfg, record, tasks, index):
-                    waits.pop(actor, None)
-                    self._save_state(tasks, index, {self.waits_path: waits})
-                    record = None
-            elif record and not self._wait_satisfied(cfg, record, tasks, index):
-                action, reason = "waiting", record.get("because") or ""
-            elif record and self._wait_satisfied(cfg, record, tasks, index):
-                waits.pop(actor, None)
-                self._save_state(tasks, index, {self.waits_path: waits})
-                ready = self._primary_ready(cfg, tasks, index, actor)
+            record = self._read_waits().get(actor)
+        # Phase 2: no lock held; every git check and computation runs on the snapshot.
+        ready = self._primary_ready(cfg, tasks, index, actor)
+        git_ready = True
+        try:
+            git(self.repo_root, "rev-parse", "--verify", "HEAD")
+        except TaskPoolError:
+            git_ready = False
+        cleared = None
+        if record and record.get("until") == "user":
+            action, reason = "blocked", record.get("because") or "等待用户决定"
+        elif not git_ready and any(item.get("pool") in ("dev", "qa") for item in ready):
+            action, reason, ready = "blocked", "仓库还没有初始提交", []
+        else:
+            if record and self._wait_satisfied(cfg, record, tasks, index):
+                cleared = record
                 record = None
-                action, reason = ("continue", "") if ready else ("waiting", "")
-                if not ready and not tasks:
-                    action, reason = "blocked", "没有未结任务，阶段关闭需要用户决定"
-                elif not ready:
-                    record = self._infer_wait(cfg, tasks, index, actor, roles)
-                    action = "waiting" if record else "blocked"
-                    reason = "" if record else "没有未结任务，阶段关闭需要用户决定"
-            elif not tasks:
-                action, reason = "blocked", "没有未结任务，阶段关闭需要用户决定"
+            if ready:
+                action, reason = "continue", ""
+            elif record:
+                action, reason = "waiting", record.get("because") or ""
             else:
-                record = self._infer_wait(cfg, tasks, index, actor, roles)
-                if record:
-                    action, reason = "waiting", record.get("because") or ""
-                else:
-                    action, reason = "blocked", "没有未结任务，阶段关闭需要用户决定"
-            ready_count = len(ready)
-            return {
-                "action": action,
-                "actor": actor,
-                "roles": roles,
-                "ready": ready[:5],
-                "ready_count": ready_count,
-                "wait": record,
-                "allowed": (record or {}).get("allowed") or self._allowed_while_waiting(roles),
-                "reason": reason,
-                "text": self._watch_text(action, actor, roles, ready, record or {}, reason),
-            }
+                record = self._idle_wait(cfg, tasks, index, actor, roles)
+                action, reason = "waiting", record.get("because") or ""
+        # Phase 3: persist a satisfied wait clear under a second short lock. State is
+        # reloaded so shard writes use fresh content, and a changed record is kept.
+        if cleared is not None:
+            with file_lock(self.lock_path):
+                _, fresh_tasks, fresh_index = self._load_state()
+                fresh_waits = self._read_waits()
+                if fresh_waits.get(actor) == cleared:
+                    fresh_waits.pop(actor, None)
+                    self._save_state(fresh_tasks, fresh_index, {self.waits_path: fresh_waits})
+        ready_count = len(ready)
+        visible = self._watch_ready(ready)
+        return {
+            "action": action,
+            "actor": actor,
+            "roles": roles,
+            "ready": visible,
+            "ready_count": ready_count,
+            "wait": record,
+            "allowed": (record or {}).get("allowed") or self._allowed_while_waiting(roles),
+            "reason": reason,
+            "text": self._watch_text(action, actor, roles, visible, record or {}, reason),
+        }
 
     def register_idle_wait(self, actor, task_id):
         with file_lock(self.lock_path):
             cfg, tasks, index = self._load_state()
-            if self._primary_ready(cfg, tasks, index, actor):
-                return None
-            waiting_on = [
-                task["id"]
-                for task in tasks
-                if task.get("owner") == actor and task["status"] == "in_review"
-            ] or [task_id]
+        # Ready computation and its git checks run outside the lock; wait_for
+        # re-loads under its own lock and watch re-evaluates every cycle.
+        ready = [item for item in self._primary_ready(cfg, tasks, index, actor) if item.get("action") != "add_batch"]
+        if ready:
+            return None
+        waiting_on = [
+            task["id"]
+            for task in tasks
+            if task.get("owner") == actor and task["status"] == "in_review"
+        ] or [task_id]
         return self.wait_for(
             actor,
             waiting_on=waiting_on,

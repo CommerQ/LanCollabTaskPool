@@ -17,6 +17,17 @@ class TaskPoolError(Exception):
     """The requested operation violates the task pool contract."""
 
 
+class TaskPoolReclaimRequired(TaskPoolError):
+    """Recorded dependency versions or design hashes went stale: release and claim again."""
+
+
+def hidden_console_kwargs():
+    """Keep Git, shells and helper tools from opening a Windows console window."""
+    if os.name == "nt":
+        return {"creationflags": subprocess.CREATE_NO_WINDOW}
+    return {}
+
+
 def git(root, *args):
     try:
         result = subprocess.run(
@@ -28,6 +39,7 @@ def git(root, *args):
             timeout=20,
             encoding="utf-8",
             errors="replace",
+            **hidden_console_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise TaskPoolError(f"Git failed in {root}: {exc}") from exc
@@ -54,6 +66,7 @@ def verify_command(root, cmd, timeout):
             stderr=subprocess.STDOUT,
             start_new_session=os.name != "nt",
             env=env,
+            **hidden_console_kwargs(),
         ) as process:
             try:
                 code = process.wait(timeout=timeout)
@@ -64,6 +77,7 @@ def verify_command(root, cmd, timeout):
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
                         check=False,
+                        **hidden_console_kwargs(),
                     )
                 else:
                     try:

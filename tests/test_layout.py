@@ -1,15 +1,18 @@
 """Product docs, queue briefs and the hidden ledger stay in separate layers."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from task_checks import git, verify_command
 from task_pool_core import TaskPoolEngine, TaskPoolError
 
 
@@ -131,6 +134,32 @@ class LayoutTests(unittest.TestCase):
         path.write_text(json.dumps(evidence), encoding="utf8")
         submitted = self.engine.submit_task("DES-001", "Cursor", "evidence.json")
         self.assertEqual(submitted["status"], "in_review")
+
+
+class HiddenConsoleTests(unittest.TestCase):
+    def test_git_and_verify_hide_windows_consoles(self):
+        if os.name != "nt":
+            self.skipTest("Windows console hiding")
+        completed = mock.Mock(returncode=0, stdout="abc\n", stderr="")
+        with mock.patch("task_checks.subprocess.run", return_value=completed) as run:
+            self.assertEqual(git(".", "rev-parse", "HEAD"), "abc")
+        self.assertEqual(run.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.wait.return_value = 0
+        process.pid = 1
+        with mock.patch("task_checks.subprocess.Popen", return_value=process) as popen:
+            code, _ = verify_command(".", "git --version", 5)
+        self.assertEqual(code, 0)
+        self.assertEqual(popen.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
+
+        process.wait.side_effect = subprocess.TimeoutExpired(cmd="git --version", timeout=1)
+        with mock.patch("task_checks.subprocess.Popen", return_value=process):
+            with mock.patch("task_checks.subprocess.run") as kill:
+                with self.assertRaisesRegex(Exception, "timed out"):
+                    verify_command(".", "git --version", 1)
+        self.assertEqual(kill.call_args.kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
 
 
 if __name__ == "__main__":

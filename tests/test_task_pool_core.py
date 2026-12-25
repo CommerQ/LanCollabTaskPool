@@ -1166,7 +1166,11 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(TaskPoolError, "ancestor"):
             self.engine.done_task("DEV-001", "Codex", "ok")
         self.assertEqual(self.engine.get_status()["open_count"], 2)
+        pending_merge = self.engine.watch("Codex")
+        self.assertTrue(any(item["action"] == "merge" and item["task_id"] == "DEV-001" for item in pending_merge["ready"]))
         _run_git(self.repo, "merge", "--ff-only", submitted["submitted_commit"])
+        ready_review = self.engine.watch("Codex")
+        self.assertTrue(any(item["action"] == "review" and item["task_id"] == "DEV-001" for item in ready_review["ready"]))
         done = self.engine.done_task("DEV-001", "Codex", "ok")
         self.assertEqual(done["spawned_task"], "QA-001")
 

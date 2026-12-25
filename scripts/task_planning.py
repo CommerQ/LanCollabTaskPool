@@ -8,6 +8,7 @@ from typing import Any
 
 from task_checks import (
     TaskPoolError,
+    TaskPoolReclaimRequired,
     check_merged,
     content,
     design_path,
@@ -497,18 +498,18 @@ class PlanningMixin:
             if tid in checked or tid in visited:
                 continue
             if tid not in index:
-                raise TaskPoolError(f"Reopened dependency: {tid}")
+                raise TaskPoolReclaimRequired(f"Reopened dependency: {tid}")
             visited.add(tid)
             meta = index[tid]
             if meta["pool"] == "design":
                 self._require_frozen(meta)
             for dep, expected in meta.get("design_hashes", {}).items():
                 if index.get(dep, {}).get("doc_hash") != expected:
-                    raise TaskPoolError(f"Design changed or reopened: {dep}")
+                    raise TaskPoolReclaimRequired(f"Design changed or reopened: {dep}")
             if "dependency_versions" in meta and self._versions_changed(
                 meta["dependency_versions"], self._versions(meta, index)
             ):
-                raise TaskPoolError(f"Upstream completion changed: {tid}")
+                raise TaskPoolReclaimRequired(f"Upstream completion changed: {tid}")
             pending.extend(meta.get("depends_on", []))
         for tid in visited:
             self._archived(tid, index[tid], archives)
@@ -519,7 +520,10 @@ class PlanningMixin:
         close = close or task["pool"] == "qa"
         unmet = [d for d in task["depends_on"] if self._dep_state(d, tasks, index, close=close)[0] is None]
         if unmet:
-            raise TaskPoolError(f"Cannot use {task['id']}: unmet dependencies {unmet}")
+            message = f"Cannot use {task['id']}: unmet dependencies {unmet}"
+            if task.get("status") == "in_progress":
+                raise TaskPoolReclaimRequired(message)
+            raise TaskPoolError(message)
         done_deps = [d for d in task["depends_on"] if d in index]
         if done_deps:
             self._check_completions(done_deps, index, set(), archives)
@@ -530,7 +534,7 @@ class PlanningMixin:
         if "dependency_versions" in task and self._versions_changed(
             task["dependency_versions"], self._versions(task, index, tasks)
         ):
-            raise TaskPoolError("Upstream completion changed. Release and claim again.")
+            raise TaskPoolReclaimRequired("Upstream completion changed. Release and claim again.")
         docs = set()
         for dep in task["depends_on"]:
             meta, kind = self._dep_state(dep, tasks, index, close=close)
@@ -549,7 +553,7 @@ class PlanningMixin:
         if task.get("design_hashes") is not None:
             current = self._design_hashes(task, index)
             if any(current.get(dep) != expected for dep, expected in task["design_hashes"].items()):
-                raise TaskPoolError("Design changed. Release and claim again.")
+                raise TaskPoolReclaimRequired("Design changed. Release and claim again.")
 
     @staticmethod
     def _design_hashes(task, index):

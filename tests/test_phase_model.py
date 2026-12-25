@@ -101,6 +101,15 @@ class PhaseModelTests(unittest.TestCase):
         self.assertIn("初始提交", human["text"])
         self.assertEqual(result["regression"], "未配置")
 
+    def test_human_status_uses_open_work_when_regression_unconfigured(self):
+        init_git(self.repo, {"pyproject.toml": "[project]\nname='x'\n", "app.py": "x=1\n"})
+        result = self.engine.init_project("Demo", participants=["Cursor", "OpenCode"], reviewer="OpenCode")
+        human = self.engine.human_status()
+        self.assertEqual(result["regression"], "未配置")
+        self.assertEqual(human["stage"], 1)
+        self.assertIn("契约设计", human["text"])
+        self.assertIn("未配置", human["text"])
+
     def test_docs_only_mode_audits_documents_not_codegraph(self):
         init_git(self.repo, {"docs/architecture.md": "# protocol\n", "README.md": "# notes\n"})
         result = self.engine.init_project(

@@ -64,7 +64,7 @@ stateDiagram-v2
 - 每次领取产生新的 `lease_id` 和递增的 `lease_version`。首次领取兼容旧客户端，此后执行人更新必须携带当前租约。重复领取时新分支和工作树以 `.r2` 等后缀隔离。领取回执省略空字段；有 `task_doc` 时不再重复实施说明和验收标准，执行者打开该说明。`claim-next` 把同批相同的技能、隔离和租约提到顶层；工作树命令仅当同批相同时提升。`show --brief` 去掉空字段和内部账本字段。
 - `claim` 获取 owner、claimed_at、lease_hours，并按 files_likely_touched 在锁内检查路径冲突。文件和上级目录互斥，阻塞和待复核继续保留路径。新入池的研发或测试任务必须声明非空范围；旧池里空范围任务仍独占。交审前后按实际 Git 差异重新检查。本人可主动释放。reviewer 可回收过期任务，`reclaim` 批量处理。租约到期只标记可回收，不会自动杀进程。被释放的旧提交不能写回。打回、恢复均刷新租约。领取时记录已完成依赖和待审依赖的版本；上游打回后再交审，下游版本失效，须释放后重领。
 - `triage` 只能调整 pending 或 deferred；修改依赖时执行入池约束。允许尚未完成的普通前置任务。领取和执行时，依赖处于 `in_review` 或已完成即可；QA 仍要求上游 DEV 已合入完成。合入 `done` 要求依赖真正完成。DEV 至少引用一个真实设计任务。仅有 Markdown 标记、名称前缀或空依赖均无效。每项新任务必须带实施说明。`add-batch` 一次写入一批任务，`claim-next` 默认最多领取 5 项已就绪且范围不冲突的任务。
-- 设计在主库操作。复核时校验目标 Markdown 与交审文件，写入 Status、Reviewer、Frozen_At 并记录摘要。契约文档修改会使下游检查失败；WBS、README 这类说明文档按 plan 级别处理，改计划不自动让下游失效。设计重开时撤销索引并恢复 DRAFT。`status --human` 输出当前阶段、已完成、还差什么、下一步谁做，以及最多 8 条产品文件和过程文件样本，并给出总数。`wait` 把个人等待写入 `waits.json`。`status --actor <本人> --watch` 返回 `continue`、`waiting` 或 `blocked`。有已就绪工作时即使登记了等待也返回 `continue`。恢复只认账本状态，打回后原负责人继续同一任务，不重新领取。
+- 设计在主库操作。复核时校验目标 Markdown 与交审文件，写入 Status、Reviewer、Frozen_At 并记录摘要。契约文档修改会使下游检查失败；WBS、README 这类说明文档按 plan 级别处理，改计划不自动让下游失效。设计重开时撤销索引并恢复 DRAFT。`status --human` 输出当前阶段、已完成、还差什么、下一步谁做，以及最多 8 条产品文件和过程文件样本，并给出总数。`wait` 把个人等待写入 `waits.json`。`status --actor <本人> --watch` 返回 `continue`、`waiting` 或 `blocked`。有已就绪工作时即使登记了等待也返回 `continue`。编排者没有 `resume` / `reclaim` 时，`ready` 含 `add_batch`，即使还有可领取任务也先补队列；队列空着也不把 `--watch` 打成阶段关闭。阶段关闭仍由用户决定。`until=user` 的等待在用户决定后由该成员 `wait --clear` 清除。未合入的研发/QA 待审项，`--next` 与 `--watch` 给出 `merge`。上游版本失效的在制任务给出 `reclaim`，须释放后重领。恢复只认账本状态，打回后原负责人继续同一任务，不重新领取。
 
 ## 4. 验收与提交一致性
 
@@ -87,7 +87,7 @@ stateDiagram-v2
 1. 研发默认 backend_feature，QA 默认跟随项目类型：Python 或通用项目用 cli_qa，Web 项目用 e2e_qa。未知预设拒绝。工作树预设必须配置非空验证命令。初始化探测项目类型，Python 项目默认 pytest，不默认 pnpm 或 Playwright。
 2. 领取记录主工作树当前分支和 base_commit。默认工作树路径为仓库内 `.worktrees/`。提交优先使用显式工作树，其次使用调用所在关联工作树，再按默认路径定位。检查共同 Git 目录、任务分支及基线。
 3. 使用领取基线到当前内容的差异校验状态文件和新增占位标记。研发任务按可独立验收的功能拆分，不再按 2 个或 5 个源码文件卡死。任务可声明文件或目录。
-4. 要求工作树干净和已跟踪的证明文件。`__pycache__`、`.pytest_cache` 等测试运行产物不计入脏检查。验证命令设置 `PYTHONDONTWRITEBYTECODE=1`。
+4. 要求工作树干净和已跟踪的证明文件。`__pycache__`、`.pytest_cache` 等测试运行产物不计入脏检查。验证命令设置 `PYTHONDONTWRITEBYTECODE=1`。Windows 上 Git、验证命令和超时回收进程以隐藏控制台方式启动。
 5. 评审者独立核对该提交，在获得授权后合入主库。`done` 检查集成分支包含该提交且涉及文件与审查版本一致，检查证据摘要后归档。当前支持保留原提交的 merge 和快进。Squash 或改写 SHA 后需重新组织审查。QA 同样提交和合入证据。只有 DEV 可用 on_done_spawn 派生 QA，ID 占用时停止处理。已完成 DEV 需要重开时先把关联 QA 重开并释放。
 
 ### 4.3 并发时间线
@@ -155,4 +155,4 @@ v4 使用全局索引和阶段分片，不支持旧版根目录 `tasks.open.json
 
 ## 8. 回归验证
 
-运行 `python -m unittest discover -s tests -v`。测试覆盖两条主循环、批次入池与领取、上游交审解锁研发下游、QA 仍等开发合入、预设证据键、声明写入范围、待审依赖版本失效、说明文档与契约冻结分级、测试缓存、租约续期，以及原有领取竞争、设计重开、工作树隔离和开发至 QA 交接。具体用例见 [核心测试](../../tests/test_task_pool_core.py)、[阶段模型测试](../../tests/test_phase_model.py)、[双循环测试](../../tests/test_two_loops.py) 和 [输出投影测试](../../tests/test_output_projection.py)。
+运行 `python -m unittest discover -s tests -v`；协作运行时测试单独运行 `python -m unittest discover -s tests/runtime -v`（`tests/runtime` 非包目录，默认发现不递归进入，其用例从仓库根导入 `runtime` 包）。测试覆盖两条主循环、批次入池与领取、上游交审解锁研发下游、QA 仍等开发合入、预设证据键、声明写入范围、待审依赖版本失效、说明文档与契约冻结分级、测试缓存、租约续期，以及原有领取竞争、设计重开、工作树隔离和开发至 QA 交接。具体用例见 [核心测试](../../tests/test_task_pool_core.py)、[阶段模型测试](../../tests/test_phase_model.py)、[双循环测试](../../tests/test_two_loops.py) 和 [输出投影测试](../../tests/test_output_projection.py)。

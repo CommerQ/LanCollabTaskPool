@@ -234,8 +234,9 @@ python "$skill/scripts/mcp_server.py"
 
 ```powershell
 python -m unittest discover -s tests -v
+python -m unittest discover -s tests/runtime -v
 ```
 
-测试使用临时目录和真实 Git 工作树。集成测试用简短的本地命令验证流程，项目的业务测试、截图和验收结论仍由实际执行人及审查者负责。`actor` 是协作登记名，技能执行记录是可审查的声明。可选绑定只核对系统账号。工具不自动调用第三方技能、合并分支或删除工作树。
+第一条覆盖任务引擎与 CLI，第二条覆盖协作运行时；`tests/runtime` 不是包目录，默认发现不会递归进入，且其用例依赖从仓库根导入 `runtime` 包，不能靠补 `__init__.py` 合并。测试使用临时目录和真实 Git 工作树。集成测试用简短的本地命令验证流程，项目的业务测试、截图和验收结论仍由实际执行人及审查者负责。`actor` 是协作登记名，技能执行记录是可审查的声明。可选绑定只核对系统账号。工具不自动调用第三方技能、合并分支或删除工作树。
 
 [技能操作说明](SKILL.md) · [设计与数据契约](docs/design/design.md) · [角色扩展](references/role-extension-guide.md) · [存量改造](references/brownfield-migration-guide.md)

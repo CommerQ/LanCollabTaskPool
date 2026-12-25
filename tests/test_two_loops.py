@@ -280,6 +280,54 @@ class TwoLoopTests(unittest.TestCase):
             cfg, tasks, index = self.engine._load_state()
             task = next(item for item in tasks if item["id"] == "DEV-101")
             self.engine._ready(cfg, task, tasks, index)
+        watch = self.engine.watch("Cursor")
+        owned = next(item for item in watch["ready"] if item["task_id"] == "DEV-101")
+        self.assertEqual(owned["action"], "reclaim")
+
+    def test_reopened_done_dependency_marks_owned_task_reclaim(self):
+        claimed = self.engine.claim_task("DES-001", "Cursor")
+        overview = self.repo / "docs/architecture/overview.md"
+        overview.parent.mkdir(parents=True, exist_ok=True)
+        overview.write_text("# overview\n", encoding="utf8")
+        self.engine.add_task(
+            "Cursor",
+            {
+                "id": "DES-002",
+                "pool": "design",
+                "target_doc": "docs/architecture/M1.md",
+                "depends_on": ["DES-001"],
+                "acceptance_criteria": ["m1"],
+                "implementation": "Finish M1 scope.",
+            },
+        )
+        seed = self.engine.show_task("DES-001")
+        evidence = {
+            "task_id": "DES-001",
+            "actor": "Cursor",
+            "criteria_checks": [
+                {"criterion": item, "status": "passed", "proof": "docs/architecture/overview.md"}
+                for item in seed["acceptance_criteria"]
+            ],
+            "skill_artifacts": {"doc_path": "docs/architecture/overview.md", "api_contract_check": "ok"},
+        }
+        (self.repo / "evidence.json").write_text(json.dumps(evidence), encoding="utf8")
+        self.engine.submit_task("DES-001", "Cursor", "evidence.json", lease_id=claimed["lease_id"])
+        self.engine.done_task("DES-001", "OpenCode", "ok")
+        self.engine.add_task(
+            "Cursor",
+            {
+                "id": "DEV-101",
+                "depends_on": ["DES-001"],
+                "files_likely_touched": ["app.py"],
+                "acceptance_criteria": ["works"],
+                "implementation": "Change app.py only.",
+            },
+        )
+        self.engine.claim_task("DEV-101", "Cursor")
+        self.engine.reject_task("DES-001", "OpenCode", "rewrite the overview")
+        watch = self.engine.watch("Cursor")
+        owned = next(item for item in watch["ready"] if item["task_id"] == "DEV-101")
+        self.assertEqual(owned["action"], "reclaim")
 
 
 if __name__ == "__main__":

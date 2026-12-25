@@ -164,6 +164,7 @@ def installed(path):
 
 
 def run(root, *args):
+    hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     result = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", *args],
         cwd=root,
@@ -173,6 +174,7 @@ def run(root, *args):
         errors="replace",
         timeout=240,
         check=False,
+        **hidden,
     )
     if result.returncode:
         raise RuntimeError((result.stdout + result.stderr)[-2400:])
