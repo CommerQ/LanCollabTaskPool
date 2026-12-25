@@ -72,8 +72,18 @@ def task_add(
     task_payload: dict[str, Any],
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Add a new task into design/dev/qa pool after validating scope (S/M) and design freeze."""
+    """Add a ready task into design/dev/qa. Architects may enqueue design, development and QA work."""
     return _engine(repo_path).add_task(actor=actor, task_payload=task_payload)
+
+
+@mcp.tool()
+def task_add_batch(
+    actor: str,
+    tasks: list[dict[str, Any]],
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Add a batch of ready tasks. Review does not gate enqueue."""
+    return _engine(repo_path).add_batch(actor=actor, tasks=tasks)
 
 
 @mcp.tool()
@@ -85,14 +95,26 @@ def task_status(
     pool: str | None = None,
     verify_project: bool = False,
     summary: bool = False,
+    human: bool = False,
+    batch: bool = False,
+    watch: bool = False,
     limit: int | None = None,
+    offset: int = 0,
 ) -> dict[str, Any]:
-    """Use summary alone for counts. With recommend and limit, return only suggestions. Use verify_project or milestone_id without limit for checks."""
-    return _engine(repo_path).get_status(
+    """Use summary alone for counts. human=true returns stage progress with capped file samples. batch=true lists claimable work. watch=true needs actor and returns continue, waiting or blocked. actor or pool without watch returns the recommend page. Overview pages 20 rows; recommend defaults to 5."""
+    engine = _engine(repo_path)
+    if human:
+        return engine.human_status()
+    if watch:
+        return engine.watch(actor)
+    if batch:
+        return engine.batch_next(actor=actor, pool=pool, milestone_id=milestone_id, limit=5 if limit is None else limit)
+    return engine.get_status(
         milestone_id=milestone_id,
         verify_project=verify_project,
         summary=summary,
         limit=limit,
+        offset=offset,
         recommend=recommend or bool(actor or pool),
         actor=actor,
         pool=pool,
@@ -105,17 +127,17 @@ def task_list(
     pool: str | None = None,
     include_done: bool = False,
     offset: int = 0,
-    limit: int = 50,
+    limit: int = 20,
     repo_path: str | None = None,
 ) -> dict[str, Any]:
-    """Page through task metadata in one milestone or pool. Active only by default."""
+    """Page through task metadata in one milestone or pool. Active only by default. Default page size is 20."""
     return _engine(repo_path).list_tasks(milestone_id, pool, include_done, offset, limit)
 
 
 @mcp.tool()
-def task_show(task_id: str, repo_path: str | None = None) -> dict[str, Any]:
-    """Load a single open or archived task and its task_doc path."""
-    return _engine(repo_path).show_task(task_id)
+def task_show(task_id: str, brief: bool = False, repo_path: str | None = None) -> dict[str, Any]:
+    """Load a single open or archived task and its task_doc path. brief=true drops empty and internal fields."""
+    return _engine(repo_path).show_task(task_id, brief=brief)
 
 
 @mcp.tool()
@@ -126,7 +148,7 @@ def task_tree(task_id: str, repo_path: str | None = None) -> dict[str, Any]:
 
 @mcp.tool()
 def task_team(repo_path: str | None = None) -> dict[str, Any]:
-    """Get the project's actual division of labor as JSON: participants, role members and permissions, per-pool members and approvers, routing hints, merge owner and milestone exit commands. Derived from the current config, never hardcoded."""
+    """Get the project's actual division of labor as JSON: participants, role members and pools, per-pool members and approvers, routing hints, merge owner and milestone exit commands. Derived from the current config, never hardcoded."""
     return _engine(repo_path).team()
 
 
@@ -143,6 +165,28 @@ def task_split(
 
 
 @mcp.tool()
+def task_renew(
+    task_id: str,
+    actor: str,
+    repo_path: str | None = None,
+    lease_id: str | None = None,
+) -> dict[str, Any]:
+    """Renew the current owner's in-progress lease."""
+    return _engine(repo_path).renew_task(task_id, actor, lease_id=lease_id)
+
+
+@mcp.tool()
+def task_approve(
+    actor: str,
+    notes: str,
+    task_ids: list[str] | None = None,
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Approve proposed DEV/QA tasks so they become pending."""
+    return _engine(repo_path).approve_plan(actor, notes=notes, task_ids=task_ids)
+
+
+@mcp.tool()
 def task_claim(
     task_id: str,
     actor: str,
@@ -150,6 +194,18 @@ def task_claim(
 ) -> dict[str, Any]:
     """Claim a pending task, validate dependencies, and return worktree & skill instructions."""
     return _engine(repo_path).claim_task(task_id=task_id, actor=actor)
+
+
+@mcp.tool()
+def task_claim_next(
+    actor: str,
+    repo_path: str | None = None,
+    pool: str | None = None,
+    milestone_id: str | None = None,
+    limit: int | None = 5,
+) -> dict[str, Any]:
+    """Claim the next ready, non-conflicting tasks for this actor."""
+    return _engine(repo_path).claim_next(actor, pool=pool, milestone_id=milestone_id, limit=limit)
 
 
 @mcp.tool()
@@ -238,6 +294,18 @@ def task_done(
 ) -> dict[str, Any]:
     """Approve an in_review task, auto-freeze design doc, archive to cold JSON, and spawn QA."""
     return _engine(repo_path).done_task(task_id=task_id, actor=actor, notes=notes)
+
+
+@mcp.tool()
+def task_wait(
+    actor: str,
+    waiting_on: list[str] | None = None,
+    until: str | None = None,
+    because: str = "",
+    repo_path: str | None = None,
+) -> dict[str, Any]:
+    """Register that this actor is waiting for ledger conditions. until is done, settled, merged, claimable or user."""
+    return _engine(repo_path).wait_for(actor, waiting_on=waiting_on, until=until, because=because)
 
 
 @mcp.tool()

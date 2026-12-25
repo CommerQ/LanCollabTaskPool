@@ -218,7 +218,14 @@ def inventory(root):
             if name.lower() not in SKIP
             and regular(name)
             and (parent / name).relative_to(root).as_posix()
-            not in {"docs/tasks/baseline", "docs/tasks/migrations"}
+            not in {
+                "docs/tasks/baseline",
+                "docs/tasks/migrations",
+                ".lan-collab/baseline",
+                ".lan-collab/migrations",
+                ".lan-collab/state",
+                ".lan-collab/archive",
+            }
         )
         for name in sorted(names):
             path = parent / name
@@ -228,7 +235,13 @@ def inventory(root):
                 name.lower().startswith((".env", ".git-"))
                 or name.lower() in {".git", ".npmrc", ".pypirc", "credentials.json", "secrets.json"}
                 or path.suffix.lower() in {".pem", ".key", ".pfx", ".pyc", ".tmp"}
-                or key in {"docs/tasks/tasks.lock", "docs/tasks/tasks.transaction.json"}
+                or key
+                in {
+                    "docs/tasks/tasks.lock",
+                    "docs/tasks/tasks.transaction.json",
+                    ".lan-collab/state/tasks.lock",
+                    ".lan-collab/state/tasks.transaction.json",
+                }
                 or not regular(name)
                 or not path.is_file()
             ):
@@ -254,7 +267,7 @@ def inventory(root):
 class BaselineMixin:
     @property
     def baseline_root(self):
-        return self.tasks_dir / "baseline"
+        return self.pool_root / "baseline"
 
     def _snapshot(self):
         if self.journal.exists():
@@ -291,7 +304,7 @@ class BaselineMixin:
             else:
                 rows = {}
                 for name, meta in files.items():
-                    if managed and name.startswith("docs/tasks/"):
+                    if managed and name.startswith(("docs/tasks/", "docs/queue/", ".lan-collab/")):
                         continue
                     if meta["kind"] in {"design", "history", "other"}:
                         for row in extract(self.repo_root / name, name):
@@ -302,7 +315,11 @@ class BaselineMixin:
                     for task in tasks + [self._archived(tid, meta, cache) for tid, meta in done.items()]:
                         for check in task["acceptance_criteria"]:
                             row = criterion(
-                                "docs/tasks/tasks.json", task["id"], check, task["milestone_id"], task["id"]
+                                self.config_path.relative_to(self.repo_root).as_posix(),
+                                task["id"],
+                                check,
+                                task["milestone_id"],
+                                task["id"],
                             )
                             rows[row["id"]] = row
                 rows = list(rows.values())

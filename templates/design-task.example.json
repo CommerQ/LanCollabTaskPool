@@ -3,9 +3,10 @@
   "pool": "design",
   "milestone_id": "M1",
   "milestone_title": "核心闭环",
-  "target_doc": "docs/tasks/milestones/M1-核心闭环.md",
+  "target_doc": "docs/architecture/M1-核心闭环.md",
   "title": "设计创建订单接口",
   "depends_on": ["DES-001"],
   "preset": "system_design",
-  "acceptance_criteria": ["明确订单请求、响应与失败处理"]
+  "acceptance_criteria": ["明确订单请求、响应与失败处理"],
+  "implementation": "只编写订单接口契约：请求、响应和失败处理。不要改业务代码。"
 }

@@ -92,28 +92,34 @@ class ExamplesTest(unittest.TestCase):
             reviewer = ["--actor", "Codex", "--notes", "Verified contract and evidence"]
             cli("claim", "DES-001", *actor)
             cli("add", *actor, "--file", TEMPLATES / "design-task.example.json")
-            wbs = repo / "docs/tasks/TASK-00-WBS.md"
-            m1 = repo / "docs/tasks/milestones/M1-核心闭环.md"
-            write(wbs, wbs.read_text("utf8") + "\nOrders API\n")
+            wbs = repo / "docs/architecture/overview.md"
+            m1 = repo / "docs/architecture/M1-核心闭环.md"
+            wbs.parent.mkdir(parents=True, exist_ok=True)
+            previous = wbs.read_text("utf8") if wbs.exists() else "# overview\n"
+            write(wbs, previous + "\nOrders API\n")
             write(m1, "# Create order\nPOST orders returns id\n")
             ev = json.loads((TEMPLATES / "evidence.design.example.json").read_text("utf8"))
-            file = "docs/tasks/evidence/DES-001.json"
+            file = ".lan-collab/evidence/DES-001.json"
             write(repo / file, json.dumps(ev))
             cli("submit", "DES-001", *actor, "--evidence", file)
             cli("done", "DES-001", *reviewer)
             claim = cli("claim", "DES-002", *actor)
+            shown = cli("show", "DES-002", "--brief")
             ev.update(
                 task_id="DES-002",
                 criteria_checks=[
                     {
-                        "criterion": claim["acceptance_criteria"][0],
+                        "criterion": shown["acceptance_criteria"][0],
                         "status": "passed",
-                        "proof": "contract reviewed",
+                        "proof": m1.relative_to(repo).as_posix(),
                     }
                 ],
+                skill_artifacts={
+                    "doc_path": m1.relative_to(repo).as_posix(),
+                    "api_contract_check": "M1 contract is ready",
+                },
             )
-            ev["skill_artifacts"]["doc_path"] = m1.relative_to(repo).as_posix()
-            file = "docs/tasks/evidence/DES-002.json"
+            file = ".lan-collab/evidence/DES-002.json"
             write(repo / file, json.dumps(ev))
             cli("submit", "DES-002", *actor, "--evidence", file)
             cli("done", "DES-002", *reviewer)
@@ -121,8 +127,10 @@ class ExamplesTest(unittest.TestCase):
             git("commit", "-m", "design and governance")
             cli("add", "--actor", "Codex", "--file", TEMPLATES / "dev-task.example.json")
             claim = cli("claim", "DEV-001", "--actor", "Cursor")
-            wt = repo.parent / "wt-DEV-001"
-            git("worktree", "add", "-b", "feat/DEV-001", str(wt), claim["base_commit"])
+            self.assertIn(".worktrees/DEV-001", claim["worktree_command"])
+            wt = repo / ".worktrees" / "DEV-001"
+            wt.parent.mkdir(exist_ok=True)
+            git("worktree", "add", "-b", "feat/DEV-001", str(wt), claim["worktree_command"].split()[-1])
             write(wt / "src/order.py", "def create_order():\n    return 42\n")
             write(
                 wt / "tests/test_order.py",
@@ -134,8 +142,8 @@ class ExamplesTest(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-            write(wt / "docs/tasks/evidence/logs/DEV-001-pytest.log", report.stderr.decode())
-            file = "docs/tasks/evidence/DEV-001.json"
+            write(wt / ".lan-collab/evidence/logs/DEV-001-pytest.log", report.stderr.decode())
+            file = ".lan-collab/evidence/DEV-001.json"
             write(wt / file, (TEMPLATES / "evidence.template.json").read_text("utf8"))
             git("add", ".", cwd=wt)
             git("commit", "-m", "implement and test", cwd=wt)
@@ -222,3 +230,58 @@ class ExamplesTest(unittest.TestCase):
             blob = json.dumps(team)
             for brand in ("Codex", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy"):
                 self.assertNotIn(brand, blob)
+
+    def test_sibling_repos_keep_worktrees_inside_each_repo(self):
+        """Two sibling projects keep worktrees inside each repository."""
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+
+            def git_init(repo):
+                subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        "user.name=Test",
+                        "-c",
+                        "user.email=test@example.org",
+                        "init",
+                        "-b",
+                        "main",
+                    ],
+                    cwd=repo,
+                    capture_output=True,
+                    check=True,
+                )
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-X",
+                        "utf8",
+                        ROOT / "scripts/task_pool.py",
+                        "init",
+                        "--project",
+                        "Demo",
+                        "--participants",
+                        "Codex,Cursor",
+                    ],
+                    cwd=repo,
+                    capture_output=True,
+                    encoding="utf8",
+                    errors="replace",
+                    timeout=60,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            prefixes = {}
+            for name in ("Alpha", "Beta"):
+                repo = base / name
+                repo.mkdir()
+                git_init(repo)
+                cfg = json.loads((repo / ".lan-collab/state/tasks.json").read_text("utf8"))
+                prefixes[name] = cfg["workspace_policy"]["worktree_prefix"]
+
+            self.assertEqual(prefixes["Alpha"], ".worktrees/")
+            self.assertEqual(prefixes["Beta"], ".worktrees/")
+            self.assertNotEqual(base / "Alpha" / ".worktrees", base / "Beta" / ".worktrees")

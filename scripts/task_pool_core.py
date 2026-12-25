@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 from task_baseline import BaselineMixin
@@ -67,7 +68,7 @@ class TaskPoolEngine(
             if actor in role_cfg.get("names", []):
                 matched.append(role_name)
         if not matched:
-            raise TaskPoolError(f"Unknown actor '{actor}'. Register in docs/tasks/tasks.json -> roles.")
+            raise TaskPoolError(f"Unknown actor '{actor}'. Register the actor in the task pool config.")
         return matched
 
     def _authorize(self, cfg: dict[str, Any], actor: str, command: str, pool: str | None = None) -> str:
@@ -86,18 +87,18 @@ class TaskPoolEngine(
             cfg, open_tasks, done_index = self._load_state()
             task = self._find_open_task(open_tasks, task_id)
 
-            if task["status"] != "pending":
+            if task["status"] not in ("pending", "proposed"):
                 raise TaskPoolError(f"Cannot claim '{task_id}': current status is '{task['status']}'.")
 
             self._prepare_claim(cfg, task, open_tasks, done_index, actor)
-            task["dependency_versions"] = self._versions(task, done_index)
+            task["dependency_versions"] = self._versions(task, done_index, open_tasks)
             task["design_hashes"] = self._design_hashes(task, done_index)
 
             now = utc_now_iso()
             pool_cfg = cfg["pools"][task["pool"]]
             isolation = pool_cfg.get("isolation", "git_worktree")
             branch_prefix = cfg.get("workspace_policy", {}).get("branch_prefix", "feat/")
-            wt_prefix = cfg.get("workspace_policy", {}).get("worktree_prefix", "../wt-")
+            wt_prefix = cfg.get("workspace_policy", {}).get("worktree_prefix", ".worktrees/")
 
             task["status"] = "in_progress"
             task["owner"] = actor
@@ -115,20 +116,22 @@ class TaskPoolEngine(
 
             skills = self._effective_skills(cfg, task)
             self._save_state(open_tasks, done_index)
+            if isolation == "git_worktree":
+                wt_path = Path(f"{wt_prefix}{slot}")
+                parent = (self.repo_root / wt_path).parent if not wt_path.is_absolute() else wt_path.parent
+                parent.mkdir(parents=True, exist_ok=True)
             wt_cmd = (
                 f"git worktree add {wt_prefix}{slot} -b {branch_prefix}{slot} {task['base_commit']}"
                 if isolation == "git_worktree"
                 else "NONE (edit design markdown directly in main workspace)"
             )
-            return {
+            receipt = {
                 "status": "in_progress",
                 "task_id": task_id,
                 "actor": actor,
                 "lease_hours": task["lease_hours"],
                 "lease_id": task["lease_id"],
                 "lease_version": attempt,
-                "acceptance_criteria": task["acceptance_criteria"],
-                "base_commit": task.get("base_commit"),
                 "skill_fallbacks": cfg["workspace_policy"].get("skill_fallbacks", {}),
                 "isolation": isolation,
                 "worktree_command": wt_cmd,
@@ -136,10 +139,61 @@ class TaskPoolEngine(
                 "task_doc": task.get("task_doc"),
                 "spec_doc": task.get("spec_doc") or task.get("target_doc"),
                 "required_skills": skills,
-                "conflict_warnings": [],
                 "reserved_paths": sorted(self._write_paths(task)),
                 "depends_on": task["depends_on"],
             }
+            if not task.get("task_doc"):
+                receipt["acceptance_criteria"] = task["acceptance_criteria"]
+                receipt["implementation"] = task.get("implementation", "")
+            return self._compact_receipt(receipt)
+
+    def claim_next(self, actor: str, pool: str | None = None, milestone_id: str | None = None, limit: int | None = None):
+        if limit is None:
+            limit = 5
+        if type(limit) is not int or limit < 1:
+            raise TaskPoolError("claim-next limit must be a positive integer.")
+        claimed, skipped = [], []
+        seen = set()
+        while limit is None or len(claimed) < limit:
+            batch = self.batch_next(actor=actor, pool=pool, milestone_id=milestone_id)
+            progressed = False
+            for item in batch.get("batch", []):
+                if limit is not None and len(claimed) >= limit:
+                    break
+                tid = item["task_id"]
+                if tid in seen:
+                    continue
+                seen.add(tid)
+                try:
+                    claimed.append(self.claim_task(tid, actor))
+                    progressed = True
+                except TaskPoolError as exc:
+                    skipped.append({"task_id": tid, "reason": str(exc)})
+            if not progressed:
+                skipped.extend(
+                    item for item in batch.get("skipped", []) if item.get("task_id") not in seen
+                )
+                break
+        return self._claim_batch_receipt(claimed, skipped)
+
+    @staticmethod
+    def _compact_receipt(payload):
+        return {key: value for key, value in payload.items() if value not in (None, [], {}, "")}
+
+    def _claim_batch_receipt(self, claimed, skipped):
+        envelope = {"status": "claimed", "claimed": claimed, "skipped": skipped, "count": len(claimed)}
+        if not claimed:
+            return envelope
+        shared_keys = ("required_skills", "skill_fallbacks", "isolation", "lease_hours", "worktree_command")
+        for key in shared_keys:
+            values = [item.get(key) for item in claimed]
+            if values[0] in (None, [], {}, "") or any(value != values[0] for value in values):
+                continue
+            envelope[key] = values[0]
+            for item in claimed:
+                item.pop(key, None)
+        envelope["claimed"] = [self._compact_receipt(item) for item in claimed]
+        return envelope
 
     @staticmethod
     def _check_lease(task, lease_id):
@@ -218,7 +272,7 @@ class TaskPoolEngine(
             versions = task.pop("dependency_versions", None)
             stale = task.pop("design_hashes", {})
             self._ready(cfg, task, open_tasks, done_index)
-            current = self._versions(task, done_index)
+            current = self._versions(task, done_index, open_tasks)
             if (
                 stale != self._design_hashes(task, done_index)
                 or versions is not None
@@ -368,7 +422,7 @@ class TaskPoolEngine(
                 evidence_ref=evidence_path,
                 evidence_hashes=files,
                 design_hashes=self._design_hashes(t, index),
-                dependency_versions=self._versions(t, index),
+                dependency_versions=self._versions(t, index, latest),
                 submitted_commit=head,
                 changed_paths=changed_paths,
                 updated_at=now,
@@ -385,7 +439,7 @@ class TaskPoolEngine(
                 }
             )
             self._save_state(latest, index)
-            return {
+            result = {
                 "status": "in_review",
                 "task_id": task_id,
                 "evidence_ref": evidence_path,
@@ -395,6 +449,10 @@ class TaskPoolEngine(
                     n for n in self._members(cfg, t["pool"], "done") if n != actor and n not in authors
                 ],
             }
+        wait = self.register_idle_wait(actor, task_id)
+        if wait:
+            result["wait"] = wait
+        return result
 
     def _policy_hash(self, cfg, task=None):
         """Use the original full snapshot only for records submitted before scoped policies."""
@@ -456,7 +514,7 @@ class TaskPoolEngine(
             "title": spec.get("title", f"QA verification for {parent['id']}"),
             "priority": spec.get("priority", parent.get("priority", "P1")),
             "scope": spec.get("scope", "S"),
-            "files_likely_touched": spec.get("files_likely_touched", []),
+            "files_likely_touched": spec.get("files_likely_touched") or parent.get("files_likely_touched") or [],
             "status": "pending",
             "owner": None,
             "claimed_at": None,
@@ -464,11 +522,14 @@ class TaskPoolEngine(
             "worktree_branch": None,
             "depends_on": [parent["id"]],
             "required_dependencies": [parent["id"]],
-            "preset": spec.get("preset", "e2e_qa"),
+            "preset": spec.get("preset", "cli_qa"),
             "custom_skills": spec.get("custom_skills", {}),
             "acceptance_criteria": spec.get(
                 "acceptance_criteria", [f"Verify {parent['id']} end-to-end flow"]
             ),
+            "implementation": spec.get("implementation")
+            or spec.get("implementation_notes")
+            or f"Independently verify {parent['id']} after it is merged. Do not change product code.",
             "on_done_spawn": None,
             "evidence_ref": None,
             "created_at": now,
@@ -483,7 +544,7 @@ class TaskPoolEngine(
             self._authorize(cfg, actor, "done", pool=t["pool"])
             if t["status"] != "in_review" or t["owner"] == actor or not content(notes):
                 raise TaskPoolError("Expected in_review, independent reviewer and review notes.")
-            self._ready(cfg, t, tasks, index)
+            self._ready(cfg, t, tasks, index, close=True)
             if self._qa_authors(t, index, {}).intersection({actor, t["owner"]}):
                 raise TaskPoolError("DEV authors cannot test or approve their own QA.")
             self._check_seed(t, tasks, index)
@@ -502,15 +563,20 @@ class TaskPoolEngine(
                 finished_at=now,
                 updated_at=now,
                 completion_id=uuid.uuid4().hex,
-                dependency_versions=self._versions(t, index),
+                dependency_versions=self._versions(t, index, tasks),
             )
             t["history"].append({"at": now, "actor": actor, "action": "done", "notes": notes})
             rel = f"archive/done.{t['milestone_id']}.json"
-            archive = self.tasks_dir / rel
+            archive = self.pool_root / rel
             records = self._read_json(archive, default=[])
             if any(v["id"] == task_id for v in records):
                 raise TaskPoolError("Duplicate task in archive. Reconcile before approval.")
             writes = {archive: records + [t]}
+            if getattr(self, "layout", "legacy") != "legacy" and t.get("task_doc"):
+                brief = local_path(self.repo_root, t["task_doc"])
+                if brief.is_file():
+                    writes[self.archive_dir / "queue" / f"{task_id}.md"] = brief.read_text("utf8")
+                    writes[brief] = None
             meta = {
                 **index_entry(t),
                 "milestone_id": t["milestone_id"],
@@ -532,6 +598,18 @@ class TaskPoolEngine(
                     frozen=True,
                     frozen_doc=path.relative_to(self.repo_root).as_posix(),
                     doc_hash=hashlib.sha256(text.encode()).hexdigest(),
+                    design_kind=t.get("design_kind")
+                    or (
+                        "plan"
+                        if path.name in {"TASK-00-WBS.md", "README.md", "plan.md", "overview.md"}
+                        else "contract"
+                    ),
+                    freeze_level=t.get("design_kind")
+                    or (
+                        "plan"
+                        if path.name in {"TASK-00-WBS.md", "README.md", "plan.md", "overview.md"}
+                        else "contract"
+                    ),
                 )
             index[task_id] = meta
             tasks.remove(t)
@@ -622,7 +700,7 @@ class TaskPoolEngine(
                     )
                     if downstream:
                         raise TaskPoolError(f"Reopen and release affected QA first: {downstream}")
-                archive_file = self.tasks_dir / meta["archive_file"]
+                archive_file = self.pool_root / meta["archive_file"]
                 archived_list = self._read_json(archive_file, default=[])
                 target = next((t for t in archived_list if t["id"] == task_id), None)
                 if not target:
@@ -635,6 +713,11 @@ class TaskPoolEngine(
                 if len(archived_list) + 1 != previous_count:
                     raise TaskPoolError("Ambiguous duplicate archive ID.")
                 writes = {archive_file: archived_list}
+                if getattr(self, "layout", "legacy") != "legacy" and target.get("task_doc"):
+                    archived_brief = self.archive_dir / "queue" / f"{task_id}.md"
+                    if archived_brief.is_file():
+                        writes[local_path(self.repo_root, target["task_doc"])] = archived_brief.read_text("utf8")
+                        writes[archived_brief] = None
                 if target["pool"] == "design":
                     path = design_path(self.repo_root, target)
                     if path.is_file():
@@ -653,6 +736,52 @@ class TaskPoolEngine(
                 return {"status": "reopened_from_archive", "task_id": task_id, "reason": reason}
 
             raise TaskPoolError(f"Task '{task_id}' not found in open pool or done index.")
+
+    def renew_task(self, task_id: str, actor: str, lease_id=None) -> dict[str, Any]:
+        with file_lock(self.lock_path):
+            cfg, open_tasks, done_index = self._load_state()
+            task = self._find_open_task(open_tasks, task_id)
+            self._authorize(cfg, actor, "renew", pool=task["pool"])
+            if task["status"] != "in_progress" or task["owner"] != actor:
+                raise TaskPoolError("Only the current owner can renew an in-progress lease.")
+            self._check_lease(task, lease_id)
+            now = utc_now_iso()
+            task["claimed_at"] = now
+            task["updated_at"] = now
+            task["history"].append({"at": now, "actor": actor, "action": "renew", "lease_id": task["lease_id"]})
+            self._save_state(open_tasks, done_index)
+            return {
+                "status": "renewed",
+                "task_id": task_id,
+                "lease_id": task["lease_id"],
+                "lease_hours": task["lease_hours"],
+                "claimed_at": now,
+            }
+
+    def approve_plan(self, actor: str, notes: str = "", task_ids=None) -> dict[str, Any]:
+        if not content(notes):
+            raise TaskPoolError("Approval notes are required.")
+        with file_lock(self.lock_path):
+            cfg, open_tasks, done_index = self._load_state()
+            roles = set(self._resolve_actor_roles(cfg, actor))
+            if not roles & {"reviewer", "product"}:
+                raise TaskPoolError("Only the reviewer or PM can approve a proposed task list.")
+            wanted = set(task_ids or [])
+            approved = []
+            now = utc_now_iso()
+            for task in open_tasks:
+                if task["status"] != "proposed":
+                    continue
+                if wanted and task["id"] not in wanted:
+                    continue
+                task["status"] = "pending"
+                task["updated_at"] = now
+                task["history"].append({"at": now, "actor": actor, "action": "approve_plan", "notes": notes})
+                approved.append(task["id"])
+            if not approved:
+                raise TaskPoolError("No proposed tasks to approve.")
+            self._save_state(open_tasks, done_index)
+            return {"status": "approved", "approved": approved, "notes": notes}
 
     def reclaim_expired_leases(self, actor: str) -> dict[str, Any]:
         """将租约超时的 in_progress 任务强制回收为 pending（仅 reviewer 可执行）。"""

@@ -2,17 +2,13 @@
   "task_id": "DES-001",
   "actor": "CodeBuddy",
   "criteria_checks": [
-    {"criterion": "完成 docs/tasks/TASK-00-WBS.md 总体架构图与里程碑阶段规划", "status": "passed", "proof": "docs/tasks/TASK-00-WBS.md"},
-    {"criterion": "创建 M1 阶段设计任务（如 DES-002）并明确接口契约范围", "status": "passed", "proof": "docs/tasks/milestones/M1-核心闭环.md"}
-  ],
-  "skill_runs": [
-    {"stage":"plan","skill":"superpowers","proof":"划分订单写入和查询边界"},
-    {"stage":"plan","skill":"context7","proof":"核对 ORM 事务提交行为"},
-    {"stage":"analyze","skill":"codegraph","proof":"检查调用方与跨模块依赖"},
-    {"stage":"implement","skill":"superpowers","proof":"完成架构图和 M1 接口清单"}
+    {"criterion": "完成 docs/architecture/overview.md 总体架构与技术选型", "status": "passed", "proof": "docs/architecture/overview.md"},
+    {"criterion": "创建 M1 阶段设计任务（如 DES-002）并明确接口契约范围", "status": "passed", "proof": "docs/architecture/M1-核心闭环.md"}
   ],
   "skill_artifacts": {
-    "doc_path": "docs/tasks/TASK-00-WBS.md",
-    "api_contract_check": "M1 定义创建订单的输入、输出与失败处理"
-  }
+    "doc_path": "docs/architecture/overview.md",
+    "api_contract_check": "overview and M1 contract are ready"
+  },
+  "verify_command": "none",
+  "result_summary": "overview and M1 contract are ready"
 }

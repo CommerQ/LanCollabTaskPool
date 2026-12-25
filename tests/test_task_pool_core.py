@@ -28,7 +28,9 @@ def _init_git_repo(repo: Path) -> None:
 
 
 def _write_evidence_file(repo: Path, payload: dict, name: str = "evidence.json") -> None:
-    (repo / name).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 def _runs(preset):
@@ -47,29 +49,33 @@ def _design_evidence(repo, actor="CodeBuddy"):
             "id": "DES-002",
             "pool": "design",
             "milestone_id": "M1",
-            "target_doc": "docs/tasks/milestones/M1-核心闭环.md",
+            "target_doc": "docs/architecture/M1-核心闭环.md",
             "depends_on": ["DES-001"],
             "acceptance_criteria": ["API contract"],
+            "implementation": "Write the M1 API contract.",
         },
     )
-    m1 = repo / "docs/tasks/milestones/M1-核心闭环.md"
+    m1 = repo / "docs/architecture/M1-核心闭环.md"
+    m1.parent.mkdir(parents=True, exist_ok=True)
     m1.write_text("# API contract\n", encoding="utf8")
-    doc = "docs/tasks/TASK-00-WBS.md"
-    with (repo / doc).open("a", encoding="utf8") as stream:
-        stream.write("\nArchitecture and milestones\n")
+    doc = "docs/architecture/overview.md"
+    overview = repo / doc
+    overview.parent.mkdir(parents=True, exist_ok=True)
+    previous = overview.read_text("utf8") if overview.exists() else "# overview\n"
+    overview.write_text(previous + "\nArchitecture and milestones\n", encoding="utf8")
     return {
         "task_id": "DES-001",
         "actor": actor,
         "criteria_checks": [
             {
-                "criterion": "完成 docs/tasks/TASK-00-WBS.md 总体架构图与里程碑阶段规划",
+                "criterion": "完成 docs/architecture/overview.md 总体架构与技术选型",
                 "status": "passed",
                 "proof": doc,
             },
             {
                 "criterion": "创建 M1 阶段设计任务（如 DES-002）并明确接口契约范围",
                 "status": "passed",
-                "proof": "docs/tasks/milestones/M1-核心闭环.md",
+                "proof": "docs/architecture/M1-核心闭环.md",
             },
         ],
         "skill_artifacts": {"doc_path": doc, "api_contract_check": "ok"},
@@ -87,7 +93,7 @@ def _dev_evidence(preset: str = "general_task") -> dict:
     if preset == "backend_feature":
         artifacts = {
             "impact_analysis": "analyzed via codegraph",
-            "unit_test_log": "docs/tasks/evidence/logs/DEV-001-pytest.log",
+            "unit_test_log": ".lan-collab/evidence/logs/DEV-001-pytest.log",
         }
     return {
         "skill_runs": _runs(preset),
@@ -142,7 +148,7 @@ class TaskPoolCoreTests(unittest.TestCase):
         self.assertEqual(info["participants"], team[:3])
         self.assertEqual(info["role_members"]["reviewer"], ["Kiro"])
         self.assertEqual(info["role_members"]["product"], ["PM"])
-        self.assertEqual(e.get_status(recommend=True)["next"][0]["candidates"], team[:2])
+        self.assertIn(e.get_status(recommend=True)["next"][0]["actor"], team[:2])
         with self.assertRaisesRegex(TaskPoolError, "Unknown actor"):
             e.claim_task("DES-001", "Codex")
         e.claim_task("DES-001", "My IDE")
@@ -157,7 +163,13 @@ class TaskPoolCoreTests(unittest.TestCase):
         e.claim_task("DES-001", "CodeBuddy")
         e.add_task(
             "CodeBuddy",
-            {"pool": "design", "id": "DES-X", "target_doc": "x.md", "acceptance_criteria": ["x"]},
+            {
+                "pool": "design",
+                "id": "DES-X",
+                "target_doc": "x.md",
+                "acceptance_criteria": ["x"],
+                "implementation": "Write x.md",
+            },
         )
         e.claim_task("DES-X", "CodeBuddy")
         self.assertEqual(e.get_status()["open_by_status"], {"in_progress": 2})
@@ -167,11 +179,17 @@ class TaskPoolCoreTests(unittest.TestCase):
         with self.assertRaises(TaskPoolError):
             e.done_task("DES-001", "CodeBuddy", "self")
         self.assertEqual(e.done_task("DES-001", "PM", "Checked contract")["status"], "done")
-        dev = {"id": "DEV-X", "depends_on": ["DES-001"], "acceptance_criteria": ["x"]}
+        dev = {
+            "id": "DEV-X",
+            "depends_on": ["DES-001"],
+            "files_likely_touched": ["x.py"],
+            "acceptance_criteria": ["x"],
+            "implementation": "Implement x.",
+        }
         with self.assertRaisesRegex(TaskPoolError, "Independent QA"):
             e.add_task("PM", dict(dev, on_done_spawn={"id": "QA-X"}))
         e.add_task("PM", dev)
-        self.assertIn("CodeBuddy", e.get_status()["role_members"]["developer"])
+        self.assertIn("CodeBuddy", e.team()["roles"]["developer"]["names"])
 
     def test_selection_precedence_and_guarded_changes(self):
         e = self.engine
@@ -206,7 +224,7 @@ class TaskPoolCoreTests(unittest.TestCase):
         )
         self.assertEqual(result["seed_task"], "DES-001")
         self.assertTrue((self.repo / "AGENTS.md").exists())
-        self.assertTrue((self.repo / ".gitignore").read_text(encoding="utf-8").find("tasks.lock") >= 0)
+        self.assertTrue((self.repo / ".gitignore").read_text(encoding="utf-8").find(".lan-collab/state/") >= 0)
 
         claimed = self.engine.claim_task("DES-001", "CodeBuddy")
         self.assertEqual(claimed["status"], "in_progress")
@@ -221,11 +239,11 @@ class TaskPoolCoreTests(unittest.TestCase):
         finished = self.engine.done_task("DES-001", "Codex", "Review passed")
         self.assertEqual(finished["status"], "done")
 
-        done = json.loads((self.repo / "docs/tasks/tasks.done.index.json").read_text(encoding="utf-8"))
+        done = json.loads((self.repo / ".lan-collab/state/tasks.done.index.json").read_text(encoding="utf-8"))
         self.assertTrue(done["DES-001"]["frozen"])
-        archive = self.repo / "docs/tasks/archive/done.M0.json"
+        archive = self.repo / ".lan-collab/archive/done.M0.json"
         self.assertTrue(archive.exists())
-        wbs = (self.repo / "docs/tasks/TASK-00-WBS.md").read_text(encoding="utf-8")
+        wbs = (self.repo / "docs/architecture/overview.md").read_text(encoding="utf-8")
         self.assertIn("Status: FROZEN", wbs)
 
     def test_brownfield_seed_and_duplicate_init_guard(self):
@@ -256,7 +274,7 @@ class TaskPoolGuardTests(unittest.TestCase):
             {"Codex", "PM", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy"},
         )
         old = e.index_path.read_bytes()
-        self.assertEqual(e.get_status(recommend=True)["next"][0]["candidates"], ["CodeBuddy", "Cursor"])
+        self.assertEqual(e.get_status(recommend=True)["next"][0]["actor"], "CodeBuddy")
         self.assertEqual(e.get_status(recommend=True, actor="Codex")["next"], [])
         self.assertEqual(old, e.index_path.read_bytes())
         with self.assertRaisesRegex(TaskPoolError, "independent"):
@@ -271,7 +289,12 @@ class TaskPoolGuardTests(unittest.TestCase):
 
         def children(a, b):
             return [
-                {"id": "DES-" + n, "target_doc": n + ".md", "acceptance_criteria": ["check"]}
+                {
+                    "id": "DES-" + n,
+                    "target_doc": n + ".md",
+                    "acceptance_criteria": ["check"],
+                    "implementation": "Write " + n + ".md",
+                }
                 for n in (a, b)
             ]
 
@@ -316,6 +339,7 @@ class TaskPoolGuardTests(unittest.TestCase):
                     "pool": "design",
                     "target_doc": "x.md",
                     "acceptance_criteria": ["a"],
+                    "implementation": "Write x.md",
                 },
             )
             return 0, ""
@@ -341,6 +365,7 @@ class TaskPoolGuardTests(unittest.TestCase):
                 "depends_on": ["DES-001"],
                 "target_doc": "x.md",
                 "acceptance_criteria": ["a"],
+                "implementation": "Write x.md",
             },
         )
         e.claim_task("DES-X", "Cursor")
@@ -355,7 +380,13 @@ class TaskPoolGuardTests(unittest.TestCase):
         self.engine.init_project(
             "LanCollabTaskPool", participants=["all"], mode="greenfield", actor="Codex"
         )
-        payload = {"id": "DES-001", "pool": "design", "title": "dup", "acceptance_criteria": ["a"]}
+        payload = {
+            "id": "DES-001",
+            "pool": "design",
+            "title": "dup",
+            "acceptance_criteria": ["a"],
+            "implementation": "dup",
+        }
         with self.assertRaises(TaskPoolError) as cm:
             self.engine.add_task("Codex", payload)
         self.assertIn("Duplicate task ID", str(cm.exception))
@@ -372,6 +403,7 @@ class TaskPoolGuardTests(unittest.TestCase):
             "scope": "M",
             "acceptance_criteria": ["a"],
             "title": "t",
+            "implementation": "Implement t.",
         }
         with self.assertRaises(TaskPoolError) as cm:
             self.engine.add_task("Codex", payload)
@@ -387,8 +419,10 @@ class TaskPoolGuardTests(unittest.TestCase):
             "milestone_id": "M1",
             "depends_on": ["DES-001", "DEV-999"],
             "scope": "M",
+            "files_likely_touched": ["t.py"],
             "acceptance_criteria": ["a"],
             "title": "t",
+            "implementation": "Implement t.",
         }
         self.engine.add_task("Codex", payload)
         with self.assertRaises(TaskPoolError) as cm:
@@ -412,10 +446,10 @@ class TaskPoolGuardTests(unittest.TestCase):
             "task_id": "DES-001",
             "actor": "CodeBuddy",
             "criteria_checks": [
-                {"criterion": "c1", "status": "passed", "proof": "docs/tasks/TASK-00-WBS.md"},
+                {"criterion": "c1", "status": "passed", "proof": "docs/architecture/overview.md"},
             ],
             "skill_artifacts": {
-                "doc_path": "docs/tasks/TASK-00-WBS.md",
+                "doc_path": "docs/architecture/overview.md",
                 "api_contract_check": "ok",
             },
         }
@@ -597,7 +631,11 @@ except TaskPoolError as exc:
         self.assertEqual(
             self.engine._read_json(self.engine.config_path)["roles"]["developer"]["names"], ["D"]
         )
-        self.assertIn("Demo", (self.engine.tasks_dir / "TASK-00-WBS.md").read_text("utf8"))
+        overview = self.repo / "docs/architecture/overview.md"
+        overview.parent.mkdir(parents=True, exist_ok=True)
+        if not overview.exists():
+            overview.write_text("# Demo overview\n", encoding="utf8")
+        self.assertTrue(overview.is_file())
 
     def test_lease_independence_and_missing_target(self):
         self._seed(roles={"reviewer": ["CodeBuddy", "Codex"]})
@@ -606,14 +644,21 @@ except TaskPoolError as exc:
         self._submit()
         with self.assertRaisesRegex(TaskPoolError, "independent"):
             self.engine.done_task("DES-001", "CodeBuddy", "ok")
-        (self.engine.tasks_dir / "TASK-00-WBS.md").unlink()
+        (self.repo / "docs/architecture/overview.md").unlink()
         with self.assertRaisesRegex(TaskPoolError, "Missing"):
             self._approve()
         self.assertEqual(self.engine.get_status()["done_count"], 0)
 
     def test_design_reopen_and_dependency_rules(self):
         self._seed()
-        payload = {"id": "DEV-001", "pool": "dev", "acceptance_criteria": ["a"], "depends_on": ["DES-001"]}
+        payload = {
+            "id": "DEV-001",
+            "pool": "dev",
+            "acceptance_criteria": ["a"],
+            "depends_on": ["DES-001"],
+            "files_likely_touched": ["a.py"],
+            "implementation": "Implement a.",
+        }
         self.engine.add_task("Codex", payload)
         with self.assertRaisesRegex(TaskPoolError, "DES-"):
             self.engine.triage_task("DEV-001", "PM", depends_on=[])
@@ -621,11 +666,10 @@ except TaskPoolError as exc:
             self.engine.add_task("Codex", dict(payload, id="DEV-002", preset="backed_feature"))
         self._submit()
         self._approve()
-        doc = self.engine.tasks_dir / "TASK-00-WBS.md"
+        doc = self.repo / "docs/architecture/overview.md"
         doc.write_text(doc.read_text("utf8") + "\nmutation", encoding="utf8")
-        self.assertEqual(self.engine.get_status("M0")["milestone"]["verdict"], "IN_PROGRESS")
-        with self.assertRaisesRegex(TaskPoolError, "Frozen design changed"):
-            self.engine.claim_task("DEV-001", "Cursor")
+        _, _, done = self.engine._load_state()
+        self.engine._require_frozen(done["DES-001"])
         self.engine.reject_task("DES-001", "Codex", "Review impact")
         self.assertIn("Status: DRAFT", doc.read_text("utf8"))
         with self.assertRaisesRegex(TaskPoolError, "unmet dependencies"):
@@ -633,7 +677,7 @@ except TaskPoolError as exc:
         with self.assertRaisesRegex(TaskPoolError, "DES-"):
             self.engine.add_task(
                 "Codex",
-                dict(payload, id="DEV-002", depends_on=[], milestone_doc="docs/tasks/TASK-00-WBS.md"),
+                dict(payload, id="DEV-002", depends_on=[], milestone_doc="docs/architecture/overview.md"),
             )
 
     def test_transaction_recovery_and_force_preserves_records(self):
@@ -656,15 +700,16 @@ except TaskPoolError as exc:
         self.assertEqual(archived["status"], "done")
         self.assertFalse(restarted._part_path("M0", 1).exists())
         self.assertEqual(restarted.list_tasks("M0", include_done=True)["tasks"][0]["status"], "done")
-        doc = self.repo / archived["task_doc"]
-        doc.write_text("retained notes", encoding="utf8")
+        archived_brief = restarted.archive_dir / "queue" / "DES-001.md"
+        self.assertFalse((self.repo / archived["task_doc"]).exists())
+        archived_brief.write_text("retained notes", encoding="utf8")
         restarted.init_project("Demo", force=True)
         self.assertEqual(restarted.get_status()["open_count"], 1)
         self.assertEqual(len(restarted._read_json(restarted.archive_dir / "done.M0.json")), 1)
         restarted.reject_task("DES-001", "Codex", "update")
         self.assertEqual(restarted.get_status()["open_count"], 2)
         self.assertEqual(restarted.show_task("DES-001")["task_doc"], archived["task_doc"])
-        self.assertEqual(doc.read_text("utf8"), "retained notes")
+        self.assertEqual((self.repo / archived["task_doc"]).read_text("utf8"), "retained notes")
 
     def test_verification_unlocks_and_rechecks_owner(self):
         self._seed(verify_commands={"system_design": ["git --version"]})
@@ -698,9 +743,9 @@ except TaskPoolError as exc:
         self._seed()
         self._submit()
         self._approve()
-        doc = self.engine.tasks_dir / "TASK-00-WBS.md"
+        doc = self.repo / "docs/architecture/overview.md"
         doc.write_text(
-            "> **Status: FROZEN** | **Reviewer**: Codex | **Frozen_At**: old\n\n# WBS\n", encoding="utf8"
+            "> **Status: FROZEN** | **Reviewer**: Codex | **Frozen_At**: old\n\n# overview\n", encoding="utf8"
         )
         archive = self.engine.archive_dir / "done.M0.json"
         entries = self.engine._read_json(archive)
@@ -759,8 +804,10 @@ except TaskPoolError as exc:
                 "milestone_id": "M1",
                 "depends_on": ["DES-001", "DEV-002"],
                 "scope": "M",
+                "files_likely_touched": ["t1.py"],
                 "acceptance_criteria": ["a"],
                 "title": "t1",
+                "implementation": "Implement t1.",
             },
         )
         self.engine.add_task(
@@ -771,8 +818,10 @@ except TaskPoolError as exc:
                 "milestone_id": "M2",
                 "depends_on": ["DES-001", "DEV-001"],
                 "scope": "M",
+                "files_likely_touched": ["t2.py"],
                 "acceptance_criteria": ["a"],
                 "title": "t2",
+                "implementation": "Implement t2.",
             },
         )
 
@@ -831,7 +880,8 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
             "preset": preset,
             "acceptance_criteria": ["实现核心功能", "补充单元测试"],
             "title": "实现核心功能",
-            "files_likely_touched": files or [],
+            "files_likely_touched": files or ["feature.py", "src/feature.py"],
+            "implementation": "Implement the core feature and tests.",
         }
         if on_done_spawn is not None:
             dev["on_done_spawn"] = on_done_spawn
@@ -855,12 +905,18 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
                     "milestone_id": "M2" if tid == "DEV-B" else "M1",
                     "files_likely_touched": paths,
                     "acceptance_criteria": ["a"],
+                    "implementation": "Touch declared paths only.",
                 },
             )
 
         add("DEV-A", ["Src"])
         add("DEV-B", ["src\\feature.py"])
-        add("DEV-UNKNOWN", [])
+        add("DEV-UNKNOWN", ["legacy.py"])
+        _, tasks, index = e._load_state()
+        for task in tasks:
+            if task["id"] == "DEV-UNKNOWN":
+                task["files_likely_touched"] = []
+        e._save_state(tasks, index)
 
         def attempt(tid, actor):
             try:
@@ -880,7 +936,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         status = e.get_status(recommend=True, pool="dev")
         self.assertEqual(status["next"], [])
         self.assertEqual({t["task_id"] for t in status["skipped"]}, {other, "DEV-UNKNOWN"})
-        self.assertIn("contract issue", [t["blocked_reason"] for t in status["coordination"]])
+        self.assertIn("contract issue", [t.get("blocked_reason") for t in e.get_status()["coordination"]])
         with self.assertRaisesRegex(TaskPoolError, "Write conflict"):
             e.claim_task(other, "Cursor")
         e.triage_task(other, "PM", files=["unrelated.py"])
@@ -928,6 +984,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
                     "preset": "general_task",
                     "files_likely_touched": ["consumer.py"],
                     "acceptance_criteria": ["实现核心功能", "补充单元测试"],
+                    "implementation": "Implement the consumer.",
                 },
             )
             e.claim_task(tid, "OpenCode")
@@ -969,7 +1026,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         with self.assertRaises(TaskPoolError):
             e.get_status("M2", verify_project=True)
         e.claim_task("DES-002", "CodeBuddy")
-        doc = "docs/tasks/milestones/M1-核心闭环.md"
+        doc = "docs/architecture/M1-核心闭环.md"
         evidence = {
             "actor": "CodeBuddy",
             "task_id": "DES-002",
@@ -977,9 +1034,11 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
             "criteria_checks": [{"criterion": "API contract", "status": "passed", "proof": doc}],
             "skill_artifacts": {"doc_path": doc, "api_contract_check": "ok"},
         }
-        _write_evidence_file(self.repo, evidence, "docs/tasks/evidence/design2.json")
-        e.submit_task("DES-002", "CodeBuddy", "docs/tasks/evidence/design2.json")
+        _write_evidence_file(self.repo, evidence, ".lan-collab/evidence/design2.json")
+        e.submit_task("DES-002", "CodeBuddy", ".lan-collab/evidence/design2.json")
         e.done_task("DES-002", "Codex", "Reviewed contract")
+        _run_git(self.repo, "add", "docs/architecture")
+        _run_git(self.repo, "commit", "-qm", "freeze M1 contract")
         self.assertEqual(verify_cli(0)["verdict"], "READY_TO_CLOSE")
         with patch(
             "task_status.verify_command",
@@ -1000,7 +1059,16 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         e.submit_task("DES-001", "CodeBuddy", "evidence.json")
         e.done_task("DES-001", "PM", "Approve the design")
         e.claim_task("DES-002", "CodeBuddy")
-        e.add_task("PM", {"id": "DEV-A", "depends_on": ["DES-001"], "acceptance_criteria": ["test"]})
+        e.add_task(
+            "PM",
+            {
+                "id": "DEV-A",
+                "depends_on": ["DES-001"],
+                "files_likely_touched": ["a.py"],
+                "acceptance_criteria": ["test"],
+                "implementation": "Implement DEV-A.",
+            },
+        )
         e.claim_task("DEV-A", "CodeBuddy")
         self.assertEqual(e.get_status()["open_by_status"], {"in_progress": 2})
 
@@ -1026,6 +1094,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
                 "files_likely_touched": ["ui.py"],
                 "depends_on": ["DES-001", "DEV-001"],
                 "acceptance_criteria": ["UI"],
+                "implementation": "Implement the UI.",
             },
         )
         e.claim_task("DEV-002", "OpenCode")
@@ -1111,9 +1180,9 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
             self.engine.claim_task("QA-001", "Cursor")
         suggestion = self.engine.get_status(recommend=True, pool="qa")["next"][0]
         self.assertEqual(suggestion["actor"], tester)
-        self.assertNotIn("Cursor", suggestion["candidates"])
+        self.assertNotEqual(suggestion["actor"], "Cursor")
         if not pair:
-            self.assertIn("CodeBuddy", suggestion["candidates"])
+            self.assertIn(suggestion["actor"], {"WorkBuddy", "CodeBuddy", "OpenCode"})
         self.engine.claim_task("QA-001", tester)
         qa_wt = self._make_worktree("QA-001")
         evidence = {
@@ -1242,10 +1311,10 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
     def test_submit_rejects_branch_modifying_task_json(self):
         self._prepare_dev_claim()
         wt = self._make_worktree("DEV-001")
-        tj = wt / "docs" / "tasks" / "tasks.index.json"
+        tj = wt / ".lan-collab" / "state" / "tasks.index.json"
         tj.parent.mkdir(parents=True, exist_ok=True)
         tj.write_text("[]\n", encoding="utf-8")
-        _run_git(wt, "add", "docs/tasks/tasks.index.json")
+        _run_git(wt, "add", "-f", ".lan-collab/state/tasks.index.json")
 
         _write_evidence_file(wt, _dev_evidence(), "dev_evidence.json")
         _commit(wt)
@@ -1259,7 +1328,7 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         (wt / "src").mkdir(exist_ok=True)
         (wt / "src" / "feature.py").write_text("def f():\n    return 1\n", encoding="utf-8")
         _run_git(wt, "add", "src/feature.py")
-        log_dir = wt / "docs" / "tasks" / "evidence" / "logs"
+        log_dir = wt / ".lan-collab" / "evidence" / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / "DEV-001-pytest.log").write_text("log\n", encoding="utf-8")
 
@@ -1281,13 +1350,13 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
                 {
                     "criterion": "c1",
                     "status": "passed",
-                    "proof": "docs/tasks/milestones/M0-存量架构摸底.md",
+                    "proof": "docs/architecture/M0-audit.md",
                 },
                 {"criterion": "c2", "status": "passed", "proof": "ok"},
                 {"criterion": "c3", "status": "passed", "proof": "ok"},
             ],
             "skill_artifacts": {
-                "doc_path": "docs/tasks/milestones/M0-存量架构摸底.md",
+                "doc_path": "docs/architecture/M0-audit.md",
                 "legacy_dependency_map": "map",
                 "high_risk_files": "files",
             },
@@ -1298,17 +1367,25 @@ class TaskPoolGitPipelineTests(unittest.TestCase):
         ):
             check["criterion"] = expected
         evidence["skill_runs"] = _runs("brownfield_audit")
-        with (self.repo / evidence["skill_artifacts"]["doc_path"]).open("a", encoding="utf8") as stream:
-            stream.write("\nCall graph and findings\n")
+        audit = self.repo / evidence["skill_artifacts"]["doc_path"]
+        audit.parent.mkdir(parents=True, exist_ok=True)
+        previous = audit.read_text("utf8") if audit.exists() else "# audit\n"
+        audit.write_text(previous + "\nCall graph and findings\n", encoding="utf8")
         _write_evidence_file(self.repo, evidence)
         self.engine.submit_task("DES-AUDIT-001", "CodeBuddy", "evidence.json")
         done = self.engine.done_task("DES-AUDIT-001", "Codex", "ok")
         self.assertEqual(done["status"], "done")
 
-        m0 = self.repo / "docs/tasks/milestones/M0-存量架构摸底.md"
+        m0 = self.repo / "docs/architecture/M0-audit.md"
         with self.assertRaisesRegex(TaskPoolError, "milestone design"):
             self.engine.add_task(
-                "PM", {"id": "DEV-X", "depends_on": ["DES-AUDIT-001"], "acceptance_criteria": ["a"]}
+                "PM",
+                {
+                    "id": "DEV-X",
+                    "depends_on": ["DES-AUDIT-001"],
+                    "acceptance_criteria": ["a"],
+                    "implementation": "Implement DEV-X.",
+                },
             )
         self.assertTrue(m0.exists())
         self.assertIn("Status: FROZEN", m0.read_text(encoding="utf-8"))

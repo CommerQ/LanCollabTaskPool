@@ -5,7 +5,8 @@
     "preset": "backend_feature",
     "scope": "S",
     "files_likely_touched": ["src/order.py", "tests/test_order.py"],
-    "acceptance_criteria": ["创建订单返回唯一编号", "非法输入返回约定错误"]
+    "acceptance_criteria": ["创建订单返回唯一编号", "非法输入返回约定错误"],
+    "implementation": "只实现订单创建接口和对应测试。"
   },
   {
     "id": "DEV-001-UI",
@@ -13,6 +14,7 @@
     "preset": "frontend_ui",
     "scope": "S",
     "files_likely_touched": ["src/OrderForm.vue"],
-    "acceptance_criteria": ["按接口契约提交表单并显示编号", "校验失败时保留已填内容"]
+    "acceptance_criteria": ["按接口契约提交表单并显示编号", "校验失败时保留已填内容"],
+    "implementation": "只实现订单表单和校验反馈。"
   }
 ]

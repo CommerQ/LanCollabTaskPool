@@ -43,6 +43,8 @@ def verify_command(root, cmd, timeout):
     if not isinstance(timeout, (int, float)) or not 0 < timeout <= 86400:
         raise TaskPoolError("verify_timeout_seconds must be in (0, 86400].")
     with tempfile.TemporaryFile() as log:
+        env = os.environ.copy()
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         with subprocess.Popen(
             cmd,
             cwd=root,
@@ -51,6 +53,7 @@ def verify_command(root, cmd, timeout):
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=os.name != "nt",
+            env=env,
         ) as process:
             try:
                 code = process.wait(timeout=timeout)
@@ -144,22 +147,46 @@ def validate_evidence(root, task, ref, skills, policy):
         if re.fullmatch(r"[^\r\n]+[.][a-zA-Z0-9]{1,10}", proof) and "://" not in proof:
             record(proof)
     artifacts = ev.get("skill_artifacts")
-    if not isinstance(artifacts, dict):
+    if artifacts in (None, {}):
+        artifacts = {}
+    elif not isinstance(artifacts, dict):
         raise TaskPoolError("skill_artifacts must be an object.")
-    for key in skills["required_evidence_keys"]:
-        if not content(artifacts.get(key)) and not strings(artifacts.get(key)):
-            raise TaskPoolError(f"Missing required skill artifact: {key}")
-        if key.endswith(("_path", "_log", "_report")):
-            record(artifacts[key])
-    if task["pool"] == "design" and record(artifacts.get("doc_path")) != design_path(root, task):
-        raise TaskPoolError("doc_path must identify the assigned design document.")
-    runs = ev.get("skill_runs", [])
+    required = skills.get("required_evidence_keys") or []
+    missing = [key for key in required if not content(artifacts.get(key) if isinstance(artifacts.get(key), str) else "")]
+    if missing:
+        raise TaskPoolError(f"skill_artifacts missing required_evidence_keys: {missing}")
+    for key, value in artifacts.items():
+        if key.endswith(("_path", "_log", "_report")) and content(value):
+            record(value)
+    if task["pool"] == "design":
+        target = design_path(root, task)
+        doc_path = artifacts.get("doc_path")
+        proofs = [check.get("proof", "").split("::")[0].split("#")[0] for check in checks]
+        if content(doc_path):
+            if record(doc_path) != target:
+                raise TaskPoolError("doc_path must identify the assigned design document.")
+        elif not any(
+            content(proof) and local_path(root, proof) == target
+            for proof in proofs
+            if re.fullmatch(r"[^\r\n]+[.][a-zA-Z0-9]{1,10}", proof) and "://" not in proof
+        ):
+            raise TaskPoolError("Design evidence must point at the assigned design document.")
+    if ev.get("verify_command") is not None and not content(str(ev.get("verify_command"))):
+        raise TaskPoolError("verify_command must be nonempty when provided.")
+    if ev.get("result_summary") is not None and not content(str(ev.get("result_summary"))):
+        raise TaskPoolError("result_summary must be nonempty when provided.")
+    runs = ev.get("skill_runs")
+    if runs in (None, []):
+        return files
     required = [
         (stage, name) for stage in ("plan", "analyze", "implement", "verify") for name in skills[stage]
     ]
-    if not isinstance(runs, list) or len(runs) != len(required):
+    if not isinstance(runs, list):
+        raise TaskPoolError("skill_runs must be a list when provided.")
+    if required and len(runs) != len(required):
         raise TaskPoolError(f"Expected ordered skill_runs: {required}")
-    for item, (stage, name) in zip(runs, required):
+    expected = required or [(item.get("stage"), item.get("skill")) for item in runs if isinstance(item, dict)]
+    for item, (stage, name) in zip(runs, expected):
         if (
             not isinstance(item, dict)
             or item.get("stage") != stage
@@ -169,7 +196,9 @@ def validate_evidence(root, task, ref, skills, policy):
             raise TaskPoolError(f"Expected skill_runs entry with proof for {stage}/{name}")
         if item.get("fallback"):
             allowed = policy.get("skill_fallbacks", {}).get(name)
-            if item["fallback"] != allowed or not content(item.get("reason")):
+            if allowed and item["fallback"] != allowed:
+                raise TaskPoolError(f"Unapproved or unexplained fallback for {name}")
+            if not content(item.get("reason")):
                 raise TaskPoolError(f"Unapproved or unexplained fallback for {name}")
     return files
 
@@ -242,16 +271,53 @@ def substantive_change(root, base, head, files):
     return False
 
 
+RUNTIME_NOISE = {
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".coverage",
+    "htmlcov",
+}
+
+
+def worktree_dirty(root, extra_excludes=()):
+    status = git(root, "status", "--porcelain", "--untracked-files=all", *extra_excludes)
+    dirty = []
+    for line in status.splitlines():
+        path = line[3:].strip().strip('"').replace("\\", "/")
+        parts = Path(path).parts
+        if any(part in RUNTIME_NOISE or part.endswith((".pyc", ".pyo")) for part in parts):
+            continue
+        dirty.append(line)
+    return dirty
+
+
 def git_snapshot(root, task, gate, files):
     head = git(root, "rev-parse", "HEAD")
     base = git(root, "merge-base", task["base_commit"], head)
     if base != task["base_commit"]:
         raise TaskPoolError("Task worktree must include the claimed mainline revision.")
     changed = git(root, "diff", "--no-renames", "--name-only", "-z", base, "--").strip("\0").split("\0")
-    if any(f.startswith("docs/tasks/") and not f.startswith("docs/tasks/evidence/") for f in changed):
+    process = (".lan-collab/", "docs/queue/", "docs/plan.md", "docs/tasks/")
+    evidence = (".lan-collab/evidence/", "docs/tasks/evidence/")
+    if any(
+        (f.startswith(process) or f in process)
+        and not f.startswith(evidence)
+        for f in changed
+        if f
+    ):
         raise TaskPoolError("Branch must not modify SSOT task state files or design documents.")
     diff = git(
-        root, "diff", "--no-ext-diff", "--no-renames", "-U0", base, "--", ":(exclude)docs/tasks/evidence/**"
+        root,
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "-U0",
+        base,
+        "--",
+        ":(exclude).lan-collab/evidence/**",
+        ":(exclude)docs/tasks/evidence/**",
     )
     for line in diff.splitlines():
         if line.startswith("+") and not line.startswith("+++ "):
@@ -317,11 +383,9 @@ def git_snapshot(root, task, gate, files):
         ]
         if not code:
             raise TaskPoolError("Dev task has no non-doc source code changes.")
-        if len(code) > {"S": 2, "M": 5}[task["scope"]]:
-            raise TaskPoolError("Source scope exceeded. Split the task.")
         if not substantive_change(root, base, head, code):
             raise TaskPoolError("No substantive source changes.")
-    if git(root, "status", "--porcelain", "--untracked-files=all"):
+    if worktree_dirty(root):
         raise TaskPoolError("Commit all changes and evidence before submit; worktree must be clean.")
     paths = [local_path(root, name).relative_to(root).as_posix() for name in files]
     git(root, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", *paths)

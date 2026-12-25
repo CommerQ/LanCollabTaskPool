@@ -1,6 +1,6 @@
 # 角色权限扩展与自定义分池配置手册（Role Extension Guide）
 
-`LanCollabTaskPool` 采用 **“角色即命令权限集合（ACL）”** 设计，可在主仓库配置角色和任务池。新增池的自动派生、里程碑分项和专属门禁需要另行扩展。配置文件为 `docs/tasks/tasks.json`。
+`LanCollabTaskPool` 采用 **“角色即命令权限集合（ACL）”** 设计，可在主仓库配置角色和任务池。新增池的自动派生、里程碑分项和专属门禁需要另行扩展。配置文件为 `.lan-collab/state/tasks.json`。
 
 ---
 

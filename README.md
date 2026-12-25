@@ -1,13 +1,13 @@
 # LanCollabTaskPool
 
-在同一台机器上的多个 Git 工作树之间协调设计、开发与 QA。CLI 使用 Python 3.9+ 标准库，MCP 服务可选。任务状态集中在主工作树的 `docs/tasks/`，代码和测试证据随任务分支提交。
+在同一台机器上按两条并行循环协调设计、开发与验收：编排者持续把下一批任务写入队列，执行者持续领取已就绪任务。复核只拦合入和阶段关闭。用户只决定做什么、谁复核、能不能交付。代理开始任务后自己认角色、做就绪工作，需要配合时进入等待并用 `status --actor <本人> --watch` 查看是否可以续上。代理用 `status --human` 给出人话结论。产品进度看 `docs/architecture/`、源码和测试。待做任务说明在 `docs/queue/`。账本在 `.lan-collab/`，默认不进用户日常目录。CLI 使用 Python 3.9+ 标准库，MCP 服务可选。
 
 ## v5 用自然语言接管已有项目
 
 在客户端中告诉 Agent “梳理退款功能还差什么，先给我一份迁移预览”。Agent 会扫描设计、代码、测试与历史任务，按验收条件核对证据，再提出剩余任务。只问完成度会停在对账，只问进度会读摘要。无需手动输入命令。仅当缺少必要信息或需要决定时询问用户。
 
 - 默认返回计数和本地报告路径。历史条件与当前池条件分别统计，未核对的项目会保留为 UNKNOWN。只凭代码存在、旧勾选或文件非空无法证明功能可用，Agent 和复核人还须判断证据的内容及适用版本。
-- 基线与提案在主库的 `docs/tasks/baseline/` 和 `docs/tasks/migrations/`。报告保留项目相对路径、条件、结论和审批记录。公开这些资料前应检查内容。扫描不执行项目命令，不修改业务文件或任务状态。
+- 基线与提案在主库的 `.lan-collab/baseline/` 和 `.lan-collab/migrations/`。报告保留项目相对路径、条件、结论和审批记录。公开这些资料前应检查内容。扫描不执行项目命令，不修改业务文件或任务状态。
 - 多工具需另一名参与者复核。单工具由人类 PM 亲自复核。两种情况都要等用户明确批准具体方案，Agent 才能以自己的身份记录确认并申请执行。记录依赖如实转述，不能证明人类身份。配置了 PM 账号绑定时还会检查系统账号。
 - 应用只新增待领取任务，不会将历史成果直接标为完成或自动删除旧工作。已变更的源文件、任务状态和证据会使旧计划失效。重复执行同一已应用计划不会重复建任务。验收仍按正常流程进行。
 
@@ -15,7 +15,7 @@ v5 沿用 v4 分片存储。已有 v4 池可直接使用。接管外部历史资
 
 ## 通用安装与项目设置
 
-面向能读取 `SKILL.md` 且能调用 Python 或 MCP 的客户端。只需一个或多个实际成员，同一成员可兼任多个角色。所有成员使用同一个本地 Git 主仓库及其关联工作树，共享 `docs/tasks`。独立克隆或不同电脑上的目录不会自动同步或互锁。
+面向能读取 `SKILL.md` 且能调用 Python 或 MCP 的客户端。只需一个或多个实际成员，同一成员可兼任多个角色。所有成员使用同一个本地 Git 主仓库及其关联工作树，共享 `.lan-collab` 账本和 `docs/queue` 任务说明。独立克隆或不同电脑上的目录不会自动同步或互锁。
 
 用客户端实际使用的技能父目录安装。允许重复指定 `--skills-dir`，也可直接从源码调用脚本。
 
@@ -31,7 +31,8 @@ python scripts/install_skill.py check --skills-dir "D:/MyIDE/skills"
 ~~~powershell
 $pool = "D:/MyIDE/skills/lan-collab-task-pool/scripts/task_pool.py"
 python $pool init --project MyApp --participants "My IDE" "同事的助手" --reviewer "同事的助手" --exit-command "python -m pytest -q"
-python $pool status --next
+python $pool status --human
+python $pool claim-next --actor Cursor
 python $pool status --verify-project
 ~~~
 
@@ -39,38 +40,35 @@ python $pool status --verify-project
 
 ## 大型任务池与按需查询
 
-v4 在主工作树按里程碑存放未完成任务。每份默认最多 50 条，超过后自动增加文件。任务编号全项目唯一。下例中的 M1 已有两个分片，M2 单独计数。
+新项目把账本放进 `.lan-collab/`，待做说明放进 `docs/queue/`。每份分片默认最多 50 条，超过后自动增加文件。任务编号全项目唯一。
 
 ~~~text
-docs/tasks/
-  tasks.json
-  tasks.index.json
-  tasks.done.index.json
-  milestones/
-    M1/
-      tasks.open.001.json
-      tasks.open.002.json
-      design/DES-002.md
-      dev/DEV-001.md
-      qa/QA-001.md
-    M2/
-      tasks.open.001.json
-      dev/DEV-101.md
-  archive/done.M1.json
+docs/architecture/          # 产品设计
+docs/queue/
+  DES-002.md
+  DEV-001.md
+docs/plan.md                # 由队列生成的阶段计划
+.lan-collab/
+  state/                    # 默认忽略
+    tasks.json
+    tasks.index.json
+    milestones/M1/tasks.open.001.json
+  archive/                  # 默认忽略
+  evidence/                 # 提交时生成，可入库
 ~~~
 
-`init`、`add`、`split` 和自动派生 QA 时，默认每个新任务都生成独立说明，返回或查询 `task_doc` 可定位文件。可在主工作树补充实施说明，后续状态变更和重开保留原文。设计交付物 `target_doc` 和接口规格 `spec_doc` 仍然单独维护。状态、依赖和写入范围以引擎为准。
+`init`、`add`、`split` 和自动派生 QA 时，每个新任务生成一份 `docs/queue/<ID>.md`。入池必须写清实施说明。任务完成后说明移出当前队列。设计交付物 `target_doc` 放在 `docs/architecture/`。状态、租约和历史用 `show` 查询，不写进任务说明。已有 `docs/tasks/` 旧池继续可读。
 
 ~~~powershell
 python $pool status --summary
 python $pool list --milestone M1 --pool dev --limit 20 --offset 0
 python $pool list --milestone M1 --include-done
-python $pool show DEV-001
+python $pool show DEV-001 --brief
 python $pool tree DEV-001
-python $pool status --next --actor Cursor --limit 5
+python $pool claim-next --actor Cursor --limit 5
 ~~~
 
-摘要、分页和父子树只读配置与索引。`list` 默认返回最多 50 条未完成任务，按 `next_offset` 翻页，单页上限 500 条。`show` 读取任务所在的分片或归档。`tree` 按父子关系返回含 `depth` 的节点，保留已归档子任务。查询不会触发里程碑验收。领取、推荐、提交和验收仍核对全池。`status --next --limit 5` 只返回最多 5 条建议和 5 条跳过原因，此时 `--milestone` 仅筛选建议。验收请单独运行 `status --milestone M1` 或 `status --verify-project`。
+摘要、分页和父子树只读配置与索引。`status` 默认返回最多 20 条协调行，按 `coordination_next_offset` 翻页；角色矩阵用 `team`。`list` 默认返回最多 20 条未完成任务，按 `next_offset` 翻页，单页上限 500 条。`add` 回执只含编号、状态、池和说明路径，`add-batch` 只返回编号。`show` 读取任务所在的分片或归档，`--brief` 去掉空字段和内部字段。`tree` 按父子关系返回含 `depth` 的节点，保留已归档子任务。查询不会触发里程碑验收。领取、推荐、提交和验收仍核对全池。`status --next` 默认只返回最多 5 条建议和 5 条跳过原因，此时 `--milestone` 仅筛选建议。验收请单独运行 `status --milestone M1` 或 `status --verify-project`。
 
 在 `init --config` 的 JSON 中可按需设置以下选项。使用 `init --force` 更新同一 v4 项目时，调整容量会重新分配现有活跃任务，保留编号、租约和文档。关闭自动分片后每个阶段只保留一个活跃文件。关闭自动建文档只影响之后的新任务。
 
@@ -87,8 +85,8 @@ python $pool status --next --actor Cursor --limit 5
 
 ## 协作与整体验收
 
-- 先看 `status` 的 `coordination`，按任务划分实际写入范围。任务可并行读取同一文件。不同任务同时写同一文件、文件和父目录重叠时不能同时领取。进行中、阻塞中、待复核任务保留范围。未声明路径的 DEV 或 QA 独占研发和测试写入。可对待领取任务执行 `python $pool triage DEV-001 --actor PM --files src/orders tests/test_orders.py`。
-- `submit` 对照 Git 实际差异检查写入范围，报告越界路径。建议把每个任务的独立证明放在 `docs/tasks/evidence/<任务编号>/`。路径预留约束任务池内操作，无法阻止外部编辑器直接写文件。
+- 先看 `status` 的 `coordination`。只有写入范围重叠时才带 `reserved_paths`。任务可并行读取同一文件。不同任务同时写同一文件、文件和父目录重叠时不能同时领取。进行中、阻塞中、待复核任务保留范围。新入池的研发和测试任务必须声明 `files_likely_touched`。旧池里未声明路径的 DEV 或 QA 仍独占研发和测试写入。可对待领取任务执行 `python $pool triage DEV-001 --actor PM --files src/orders tests/test_orders.py`。
+- `submit` 对照 Git 实际差异检查写入范围，报告越界路径。建议把每个任务的独立证明放在 `.lan-collab/evidence/<ID>.json`。路径预留约束任务池内操作，无法阻止外部编辑器直接写文件。
 - `status --verify-project` 在集成分支验证各任务提交归属和工作树状态，运行共同回归命令。命令应覆盖跨模块契约、关键业务流程和旧功能。项目有未关闭任务时仍可提前跑回归。命令行的全项目检查仅在项目可关闭时退出码为 0。即使回归通过，仍须处理未结任务才能得到 `READY_TO_CLOSE`。`status --milestone M1` 只核对该阶段，含 DEV 或 QA 时也必须有整体检查。
 - `NOT_CONFIGURED` 表示缺少回归命令，`WAITING_FOR_TASKS` 表示等待任务完成，`FAILED` 请看返回错误和输出，`STALE` 表示检查期间状态发生变化。对已有项目，可由有权限的成员执行 `init --force` 并附上原项目名、模式、本人身份和 `--exit-command`。归档单项任务不会自动判定项目验收成功。
 
@@ -136,9 +134,9 @@ python scripts/install_skill.py check cursor workbuddy
 $skill = Join-Path $HOME '.codebuddy/skills/lan-collab-task-pool'
 $pool = Join-Path $skill 'scripts/task_pool.py'
 python $pool init --project MyApp --mode greenfield --participants all
-python $pool status --next
-python $pool claim DES-001 --actor CodeBuddy
-python $pool add --actor CodeBuddy --file "$skill/templates/design-task.example.json"
+python $pool status --human
+python $pool claim-next --actor CodeBuddy
+python $pool add-batch --actor CodeBuddy --file ./next-batch.json
 python $pool status --milestone M0
 ```
 
@@ -168,7 +166,7 @@ python $pool init --project MyApp --participants all
 - 命令行名单优先于 `--config` 内的名单，其次采用个人默认值。自定义 `roles` 是独立的高级设置，与 `participants` 互斥。
 - 只选一个工具时，它承担设计和开发，提交后由你复核。将单测、回归要求写进 DEV 验收标准，独立 QA 需另选测试者。[研发示例](templates/dev-task.example.json) 包含独立 QA，单工具项目请依实际验收要求调整。核对证据并完成需要的合入后，你可以亲自运行 `python $pool done DES-001 --actor PM --notes "已核对设计与验收证据"`。按真实任务替换编号和结论。
 - 多选时优先采用用户指定的复核人，默认由 Codex 负责复核，未选 Codex 时由名单第一位负责。两工具模式中，研发作者和测试者均需回避 QA 复核，由 PM 手动批准 QA。工具只在自己已登记的角色范围内工作。
-- `status` 显示当前项目的名单和角色。个人配置变化仅对新项目生效。以参与者模式创建的项目如需换人，先完成或释放活跃任务，再由 PM 执行 `python $pool init --project MyApp --mode greenfield --force --actor PM --participants Codex Cursor`，使用原项目名和模式。它会按模板重新计算角色和推荐顺序，保留任务与归档。
+- `status` 显示当前项目的参与名单，角色用 `team`。个人配置变化仅对新项目生效。以参与者模式创建的项目如需换人，先完成或释放活跃任务，再由 PM 执行 `python $pool init --project MyApp --mode greenfield --force --actor PM --participants Codex Cursor`，使用原项目名和模式。它会按模板重新计算角色和推荐顺序，保留任务与归档。
 
 ## 示例预设分工
 
@@ -185,11 +183,11 @@ python $pool init --project MyApp --participants all
 在各工具里说“使用 lan-collab-task-pool，以本人登记名查看下一项可做的任务”。PM 是用户本人。Codex 在默认配置中是唯一能批准设计的成员，保留架构师权限参与设计。增加另一位有权批准设计的成员后，Codex 才可独立领取设计。
 
 ~~~powershell
-python $pool status --next --actor Cursor
-python $pool status --next --pool dev --milestone M1
+python $pool claim-next --actor Cursor
+python $pool status --batch --actor Cursor --pool dev --milestone M1
 ~~~
 
-`next` 按优先级和任务编号排列。`claim` 表示可领取，`review` 表示待复核，仍须检查证据和合入情况。推荐先考虑空闲成员，再参考 `routing_hints`。`skipped` 列出未满足的条件。查询不会代替领取。指定里程碑时仍执行该项目配置的退出命令。
+`next` 按优先级和任务编号排列，每条只含 `task_id`、`title`、`pool`、`action`、`actor`。`claim` 表示可领取，`review` 表示待复核，仍须检查证据和合入情况。推荐先考虑空闲成员，再参考 `routing_hints`。`skipped` 列出未满足的条件，以及指定 `--actor` 后本人不是候选人的项。`claim-next` 默认最多领取 5 项，同批相同的技能、隔离方式和租约提到回执顶层。工作树命令仅当同批相同时提升。领取后打开 `task_doc` 查看实施说明。查询不会代替领取。未加 `--watch` 的 `--actor` 或 `--pool` 走推荐页。指定里程碑时仍执行该项目配置的退出命令。
 
 ### 拆分已领取的任务
 
@@ -197,7 +195,7 @@ python $pool status --next --pool dev --milestone M1
 
 ~~~powershell
 python $pool split DEV-001 --actor Cursor --lease-id "本次租约" --file ./children.json
-python $pool status --next --pool dev
+python $pool claim-next --actor Cursor --pool dev
 ~~~
 
 子任务继承任务池、里程碑和前置依赖。设计子任务需要各自的 Markdown 路径。父任务退回待领取，待全部子任务复核通过后重新领取并按原标准验收。每次重新领取都会更新租约，工作树和分支会增加 `.r2` 等后缀。执行 `submit`、`split`、`block` 或本人 `release` 时传 `--lease-id`，仅首次领取可省略。保留旧工作树中的未合入修改。

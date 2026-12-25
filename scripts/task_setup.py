@@ -7,11 +7,95 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from task_checks import TaskPoolError, content, design_path, digest, strings
+from task_checks import TaskPoolError, content, design_path, digest, git, strings
 from task_partitions import storage_settings
 from task_storage import file_lock, utc_now_iso
 
 PARTICIPANT_CHOICES = ("Codex", "Cursor", "CodeBuddy", "OpenCode", "WorkBuddy")
+CODE_SUFFIXES = {
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".cs",
+    ".rb",
+    ".php",
+}
+
+
+def has_initial_commit(repo):
+    try:
+        git(repo, "rev-parse", "--verify", "HEAD")
+        return True
+    except TaskPoolError:
+        return False
+
+
+def detect_project_kind(repo):
+    repo = Path(repo)
+    names = {path.name for path in repo.iterdir()} if repo.exists() else set()
+    if names & {"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"}:
+        return "python"
+    if "package.json" in names:
+        return "web"
+    code = False
+    docs = False
+    if repo.exists():
+        for path in repo.rglob("*"):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(repo).as_posix()
+            if rel.startswith((".git/", "docs/tasks/", "docs/queue/", ".lan-collab/", ".worktrees/")):
+                continue
+            if path.suffix.lower() in CODE_SUFFIXES:
+                code = True
+                break
+            if path.suffix.lower() in {".md", ".rst", ".txt"}:
+                docs = True
+    if code:
+        return "python" if any(repo.rglob("*.py")) else "generic"
+    if docs:
+        return "docs"
+    return "generic"
+
+
+def normalize_mode(mode, repo):
+    if mode in (None, "", "auto"):
+        kind = detect_project_kind(repo)
+        if kind == "docs":
+            return "docs_only"
+        if kind in {"python", "web", "generic"} and has_initial_commit(repo):
+            files = [p for p in Path(repo).rglob("*") if p.is_file() and ".git" not in p.parts]
+            if any(p.suffix.lower() in CODE_SUFFIXES for p in files):
+                return "code_brownfield"
+        return "greenfield"
+    if mode == "brownfield":
+        return "brownfield"
+    return mode
+
+
+def apply_project_defaults(cfg, kind):
+    gate = cfg["completeness_gate"]["verify_commands_by_preset"]
+    policy = cfg["workspace_policy"]
+    if kind == "python":
+        policy["bootstrap_commands"] = []
+        policy["default_qa_preset"] = "cli_qa"
+        gate["backend_feature"] = ["python -m pytest -q"]
+        gate["cli_qa"] = ["python -m pytest -q"]
+    elif kind == "web":
+        policy["bootstrap_commands"] = ["pnpm install --offline || true"]
+        policy["default_qa_preset"] = "e2e_qa"
+        gate["backend_feature"] = ["pnpm test"]
+        gate["cli_qa"] = ["pnpm test"]
+    else:
+        policy["bootstrap_commands"] = []
+        policy["default_qa_preset"] = "cli_qa"
+        gate.setdefault("cli_qa", ["python -m pytest -q"])
 
 
 def normalize_participants(names):
@@ -149,6 +233,11 @@ class ProjectSetupMixin:
                 task_storage,
             )
 
+    def _repo_token(self):
+        """A filesystem-safe token derived from the main repo directory name."""
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", self.repo_root.name).strip("-.")
+        return name or "repo"
+
     def _bootstrap(
         self,
         project_name,
@@ -166,13 +255,18 @@ class ProjectSetupMixin:
     ):
         if not content(project_name):
             raise TaskPoolError("Project name required.")
-        if mode not in ("greenfield", "brownfield"):
-            raise TaskPoolError("Mode must be 'greenfield' or 'brownfield'.")
+        mode = normalize_mode(mode, self.repo_root)
+        if mode not in ("greenfield", "docs_only", "code_brownfield", "brownfield"):
+            raise TaskPoolError("Mode must be 'greenfield', 'docs_only', 'code_brownfield' or 'brownfield'.")
         if self.config_path.exists():
             if not force:
                 raise TaskPoolError("Task pool already initialized. --force only updates explicit options.")
             cfg, tasks, index = self._load_state()
-            if cfg.get("project_mode") != mode or cfg.get("project_name") != project_name:
+            stored_mode = cfg.get("project_mode")
+            if stored_mode == "brownfield":
+                stored_mode = "code_brownfield"
+            compare_mode = "code_brownfield" if mode == "brownfield" else mode
+            if stored_mode not in (mode, compare_mode) or cfg.get("project_name") != project_name:
                 raise TaskPoolError("Existing pool cannot change mode or project via --force.")
             if cfg.get("actor_accounts") and actor is None:
                 raise TaskPoolError("Specify the actor for updates to an account-bound project.")
@@ -229,10 +323,15 @@ class ProjectSetupMixin:
             raise TaskPoolError("Orphaned task data detected. Restore its config before initialization.")
         tpl_dir = self.skill_root / "templates"
         cfg = self._read_json(tpl_dir / "tasks.json")
-        cfg.update(project_name=project_name, project_mode=mode)
+        kind = detect_project_kind(self.repo_root)
+        cfg.update(project_name=project_name, project_mode=mode, project_kind=kind)
+        apply_project_defaults(cfg, kind)
         if task_storage is not None:
             storage_settings(task_storage)
             cfg["task_storage"].update(task_storage)
+        prefix = cfg["workspace_policy"]["worktree_prefix"]
+        if "{{repo}}" in prefix:
+            cfg["workspace_policy"]["worktree_prefix"] = prefix.replace("{{repo}}", self._repo_token())
         if milestone_exit_commands is not None:
             cfg["workspace_policy"]["milestone_exit_commands"] = milestone_exit_commands
         if participants is not None:
@@ -252,24 +351,14 @@ class ProjectSetupMixin:
         self._bind_accounts(cfg, actor_accounts)
         if actor_accounts is not None:
             self._authorize(cfg, actor, "init")
-        for d in (
-            self.tasks_dir,
-            self.archive_dir,
-            self.evidence_dir,
-            self.evidence_dir / "logs",
-            self.evidence_dir / "screenshots",
-            self.milestones_dir,
-            self.specs_dir,
-        ):
+        for d in (self.tasks_dir, self.archive_dir, self.queue_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-        existing_wbs = (self.tasks_dir / "TASK-00-WBS.md").exists()
-        existing_audit = (self.milestones_dir / "M0-存量架构摸底.md").exists()
-        for rel in ("RULES.md", "TASK-00-WBS.md"):
-            src = tpl_dir / rel
-            dst = self.tasks_dir / rel
-            if src.exists() and not dst.exists():
-                self._write_text(dst, src.read_text("utf8").replace("{{PROJECT_NAME}}", project_name))
+        overview = self.architecture_dir / "overview.md"
+        audit_name = "M0-docs-audit.md" if mode == "docs_only" else "M0-audit.md"
+        audit_doc = self.architecture_dir / audit_name
+        existing_wbs = overview.exists() or self.plan_path.exists()
+        existing_audit = audit_doc.exists()
 
         now = utc_now_iso()
         if mode == "greenfield":
@@ -277,70 +366,97 @@ class ProjectSetupMixin:
                 "id": "DES-001",
                 "pool": "design",
                 "milestone_id": "M0",
-                "milestone_title": "总体架构与WBS规划",
-                "target_doc": "docs/tasks/TASK-00-WBS.md",
-                "title": "撰写项目总体架构、技术选型与 WBS 里程碑规划",
+                "milestone_title": "总体架构与技术选型",
+                "target_doc": "docs/architecture/overview.md",
+                "title": "撰写项目总体架构与技术选型",
                 "priority": "P0",
                 "scope": "M",
                 "status": "pending",
                 "owner": None,
                 "claimed_at": None,
-                "lease_hours": 4,
+                "lease_hours": cfg["workspace_policy"]["default_lease_hours"],
                 "depends_on": [],
                 "preset": "system_design",
+                "design_kind": "plan",
                 "acceptance_criteria": [
-                    "完成 docs/tasks/TASK-00-WBS.md 总体架构图与里程碑阶段规划",
+                    "完成 docs/architecture/overview.md 总体架构与技术选型",
                     "创建 M1 阶段设计任务（如 DES-002）并明确接口契约范围",
                 ],
+                "implementation": "写清总体架构、技术选型和里程碑，并创建本阶段契约任务。不要在本任务里改业务代码。",
                 "evidence_ref": None,
                 "created_at": now,
                 "updated_at": now,
                 "history": [{"at": now, "actor": actor, "action": "init_seed_greenfield"}],
             }
-        else:
-            m0_doc = self.milestones_dir / "M0-存量架构摸底.md"
-            tpl_m0 = tpl_dir / "milestones" / "M0-brownfield-audit.template.md"
-            if tpl_m0.exists() and not m0_doc.exists():
-                shutil.copy2(tpl_m0, m0_doc)
+        elif mode == "docs_only":
             seed = {
                 "id": "DES-AUDIT-001",
                 "pool": "design",
                 "milestone_id": "M0",
-                "milestone_title": "存量架构摸底",
-                "target_doc": "docs/tasks/milestones/M0-存量架构摸底.md",
-                "title": "运行 CodeGraph 扫描存量代码依赖图与高危耦合文件基线",
+                "milestone_title": "存量文档核对",
+                "target_doc": "docs/architecture/M0-docs-audit.md",
+                "title": "核对现有文档、契约缺口与本阶段范围",
                 "priority": "P0",
                 "scope": "M",
                 "status": "pending",
                 "owner": None,
                 "claimed_at": None,
-                "lease_hours": 4,
+                "lease_hours": cfg["workspace_policy"]["default_lease_hours"],
+                "depends_on": [],
+                "preset": "docs_audit",
+                "design_kind": "plan",
+                "acceptance_criteria": [
+                    "列出已有文档并标明哪些是契约源",
+                    "写出文档缺口和本阶段范围",
+                    "写出后续契约任务，不另维护第二份实现清单",
+                ],
+                "implementation": "核对现有文档和缺口，把结论写入 docs/architecture/M0-docs-audit.md，并列出后续契约任务。不要假装扫描代码依赖图。",
+                "evidence_ref": None,
+                "created_at": now,
+                "updated_at": now,
+                "history": [{"at": now, "actor": actor, "action": "init_seed_docs_only"}],
+            }
+        else:
+            seed = {
+                "id": "DES-AUDIT-001",
+                "pool": "design",
+                "milestone_id": "M0",
+                "milestone_title": "存量架构摸底",
+                "target_doc": "docs/architecture/M0-audit.md",
+                "title": "核对存量代码边界、高危耦合与兼容策略",
+                "priority": "P0",
+                "scope": "M",
+                "status": "pending",
+                "owner": None,
+                "claimed_at": None,
+                "lease_hours": cfg["workspace_policy"]["default_lease_hours"],
                 "depends_on": [],
                 "preset": "brownfield_audit",
+                "design_kind": "plan",
                 "acceptance_criteria": [
-                    "使用 codegraph 导出核心模块调用链与技术债基线",
-                    "列出高危耦合文件清单与新旧接口兼容策略",
-                    "更新 TASK-00-WBS.md 并拆解后续设计/重构任务",
+                    "记录核心模块边界与高危耦合文件",
+                    "列出新旧接口兼容策略",
+                    "拆出后续设计任务，实现清单以任务池为准",
                 ],
+                "implementation": "记录模块边界、高危耦合和兼容策略，并拆出后续设计任务。本任务不改业务代码。",
                 "evidence_ref": None,
                 "created_at": now,
                 "updated_at": now,
                 "history": [{"at": now, "actor": actor, "action": "init_seed_brownfield"}],
             }
-        seed["template_hash"] = (
-            digest(design_path(self.repo_root, seed))
-            if not (existing_wbs if mode == "greenfield" else existing_audit)
-            else None
-        )
+        target = design_path(self.repo_root, seed)
+        seed["template_hash"] = digest(target) if target.is_file() else None
 
         gitignore = self.repo_root / ".gitignore"
         old = gitignore.read_text("utf8") if gitignore.exists() else ""
         entries = [
-            "docs/tasks/tasks.lock",
-            "docs/tasks/tasks.transaction.json",
-            "docs/tasks/*.tmp",
-            "docs/tasks/archive/*.tmp",
-            "docs/tasks/milestones/**/*.tmp",
+            ".lan-collab/state/",
+            ".lan-collab/archive/",
+            ".lan-collab/baseline/",
+            ".lan-collab/migrations/",
+            ".worktrees/",
+            "__pycache__/",
+            ".pytest_cache/",
         ]
         missing = [entry for entry in entries if entry not in old.splitlines()]
         if missing:
@@ -359,11 +475,16 @@ class ProjectSetupMixin:
                 agents_md.write_text(snippet_text + "\n", encoding="utf-8")
 
         self._save_state([seed], {}, {self.config_path: cfg})
+        git_ready = has_initial_commit(self.repo_root)
+        commands = cfg["workspace_policy"].get("milestone_exit_commands", [])
         return {
             "status": "initialized",
             **self._team(cfg),
             "repo_root": str(self.repo_root),
             "mode": mode,
+            "project_kind": kind,
+            "git_ready": git_ready,
+            "regression": "configured" if commands else "未配置",
             "task_doc": seed.get("task_doc"),
             "seed_task": "DES-001" if mode == "greenfield" else "DES-AUDIT-001",
             "detected_skills": self._detect_local_skills(),

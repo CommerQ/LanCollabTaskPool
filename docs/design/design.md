@@ -7,7 +7,7 @@
 | 模块 | 职责 |
 |---|---|
 | [技能协议](../../SKILL.md) | 引导询问、选择预设、调度技能及交接 |
-| [CLI](../../scripts/task_pool.py) 和 [MCP](../../scripts/mcp_server.py) | 解析参数，通过 18 个 MCP 工具共享任务引擎，返回结构化结果 |
+| [CLI](../../scripts/task_pool.py) 和 [MCP](../../scripts/mcp_server.py) | 解析参数，通过 23 个 MCP 工具共享任务引擎，返回结构化结果 |
 | [任务引擎](../../scripts/task_pool_core.py) | 公开入口、授权、状态转移、交审快照与归档 |
 | [项目初始化](../../scripts/task_setup.py) | 用户选项、成员与预设、项目骨架 |
 | [分片](../../scripts/task_partitions.py) | 分配阶段内文件、生成任务说明、校验全局索引 |
@@ -22,16 +22,17 @@
 
 CLI 和 MCP 首次调用 `init_from_settings`，显式名单优先，否则使用用户目录下 `.config/lan-collab-task-pool/participants.json`。未指定时，终端提示多选，非交互 CLI 输出 `needs_participants` 并退出 2，MCP 返回同名状态。此时尚未写入项目。Python `init_project` 也遵循首次选择。示例工具名只作快捷入口，允许自定义 IDE 名称，`reviewer` 可指定参与者中的复核人。
 
-`participants` 只含工具名，去重并统一大小写。PM 自动保留。各角色从模板筛选已选工具，缺少执行者时由其他已选成员兼任。单工具项目由 PM 复核设计和开发，开发自检须随 DEV 一同核验，独立 QA 需要增加成员。多工具由 Codex 或名单首位复核，两工具时增加仅可批准 QA 的 PM 角色。默认审批依赖调用者如实填写身份，协议禁止工具冒用 PM。项目保存名单、角色和派单顺序，`status` 回显名单和角色，只读的 `team`（MCP `task_team`）返回完整分工 JSON：各池成员与审批人、派单偏好、合入负责人和里程碑退出命令，全部从当前配置推导，不写死任何工具名。只有已使用此模式的池才允许用 `--force --participants` 重选，活跃任务需先处理完毕。
+`participants` 只含工具名，去重并统一大小写。PM 自动保留。各角色从模板筛选已选工具，缺少执行者时由其他已选成员兼任。单工具项目由 PM 复核设计和开发，开发自检须随 DEV 一同核验，独立 QA 需要增加成员。多工具由 Codex 或名单首位复核，两工具时增加仅可批准 QA 的 PM 角色。默认审批依赖调用者如实填写身份，协议禁止工具冒用 PM。项目保存名单、角色和派单顺序。`status` 显示参与名单，角色用 `team`。只读的 `team`（MCP `task_team`）返回分工 JSON：各角色成员与池、各池成员与审批人、派单偏好、合入负责人和里程碑退出命令，全部从当前配置推导，不写死任何工具名。只有已使用此模式的池才允许用 `--force --participants` 重选，活跃任务需先处理完毕。
 
-探测已有任务池和项目类型，确认模式、参与人员和项目自己的验证命令。`init --config` 接收 [配置差异](../../templates/init.example.json)，MCP 同名字段直接传入。`roles` 只替换指定角色的名字数组，`verify_commands` 只替换指定预设的命令数组，`skill_fallbacks` 给出完整替代映射。未知角色、未知预设和空命令列表报错。初始化写入实际项目名、主库配置和规则，追加一次 AGENTS 片段，保留既有 WBS 和里程碑文档。
+探测已有任务池和项目类型，确认模式、参与人员和项目自己的验证命令。`init --config` 接收 [配置差异](../../templates/init.example.json)，MCP 同名字段直接传入。`roles` 只替换指定角色的名字数组，`verify_commands` 只替换指定预设的命令数组，`skill_fallbacks` 给出完整替代映射。未知角色、未知预设和空命令列表报错。初始化写入实际项目名和主库配置，追加一次 AGENTS 片段，保留既有架构文档。新项目账本在 `.lan-collab/`，待做说明在 `docs/queue/`。
 
 | 模式 | 种子 | 启动要求 |
 |---|---|---|
-| greenfield | DES-001 / system_design | 完成 WBS 并创建 M1 设计任务，参见 [DES-002 示例](../../templates/design-task.example.json) |
-| brownfield | DES-AUDIT-001 / brownfield_audit | 完成存量图谱、风险和兼容策略，冻结后才能添加研发任务，后者还须显式依赖摸底任务和同里程碑设计 |
+| greenfield | DES-001 / system_design | 完成 `docs/architecture/overview.md` 并创建 M1 设计任务，参见 [DES-002 示例](../../templates/design-task.example.json) |
+| docs_only | DES-AUDIT-001 / docs_audit | 核对现有文档和缺口，不扫描代码依赖图 |
+| brownfield / code_brownfield | DES-AUDIT-001 / brownfield_audit | 完成存量边界、风险和兼容策略。审计交审后可领取研发，合入仍要求审计冻结 |
 
-种子记录新复制的文档摘要，未修改的模板不能交审。`detected_skills` 仅表示本地目录或命令探测结果。宿主插件和 MCP 工具的实际可用性由执行人确认。项目配置中验证命令和里程碑退出命令在本机执行，只应使用已确认的项目配置。
+若目标文档在领取时已经存在，种子记录其摘要；领取后文档未改动则不能交审。初始化不预生成空的架构正文。`detected_skills` 仅表示本地目录或命令探测结果。宿主插件和 MCP 工具的实际可用性由执行人确认。项目配置中验证命令和里程碑退出命令在本机执行，只应使用已确认的项目配置。
 
 ### 本地锁与可选账号绑定
 
@@ -57,13 +58,13 @@ stateDiagram-v2
     done --> in_progress : reject 重开
 ```
 
-- 角色由配置中 names、pools、commands 的交集决定。默认 reviewer 在全池复核、回收和分派，architect 维护设计，developer 执行研发，qa 执行和交叉复核测试，product 可以分派、打回、调整依赖和解阻。复核人必须不同于 owner。用户提供的名字不提供身份认证。角色扩展示例见 [配置指南](../../references/role-extension-guide.md)。
-- `status --next` 按优先级、编号生成领取和复核建议，先过滤权限、依赖和身份冲突，再结合忙闲与 `routing_hints` 排序。未列入偏好的合资格成员可补位。设计和研发须保留独立复核人。QA 沿依赖链查验归档中的开发者，禁止其测试、批准或打回自己的成果。
+- 角色由配置中 names、pools、commands 的交集决定。默认 reviewer 在全池复核、回收和分派，architect 维护设计并对 design/dev/qa 拥有完整入池权，developer 执行研发，qa 执行和交叉复核测试，product 可以分派、打回、调整依赖和解阻。新任务直接进入 `pending`。复核是旁路，只拦合入主线和阶段关闭，不拦继续编排或其它任务执行。复核人必须不同于 owner。用户提供的名字不提供身份认证。角色扩展示例见 [配置指南](../../references/role-extension-guide.md)。
+- `status` 默认分页返回协调行，不含角色矩阵；写入范围仅在任务间重叠时出现。未加 `--watch` 的 `--actor` 或 `--pool` 走推荐页。`status --next` 默认 5 条，按优先级、编号生成领取和复核建议，先过滤权限、依赖和身份冲突，再结合忙闲与 `routing_hints` 排序。建议项只保留任务、动作和执行人。未列入偏好的合资格成员可补位。设计和研发须保留独立复核人。QA 沿依赖链查验归档中的开发者，禁止其测试、批准或打回自己的成果。`list` 默认返回最多 20 条未完成任务。`add` 回执只含编号、状态、池和说明路径，`add-batch` 只返回编号。
 - `split` 由设计或研发任务的领取人执行。在同一锁内校验所有子任务，禁止重复 ID、跨池、跨里程碑、依赖环和同一设计文档。额外依赖可指向同批子任务。子任务通过 `parent_id` 关联父任务。父任务保留既有验收标准和 QA 派生规则，新增 `child_ids` 及强制依赖，释放后重新领取，子任务可递归拆分。仅在全批通过时写入。
-- 每次领取产生新的 `lease_id` 和递增的 `lease_version`。首次领取兼容旧客户端，此后执行人更新必须携带当前租约。重复领取时新分支和工作树以 `.r2` 等后缀隔离。
-- `claim` 获取 owner、claimed_at、lease_hours，并按 files_likely_touched 在锁内检查路径冲突。文件和上级目录互斥，阻塞和待复核继续保留路径，空范围的研发或测试任务独占。交审前后按实际 Git 差异重新检查。本人可主动释放。reviewer 可回收过期任务，`reclaim` 批量处理。租约到期只标记可回收，不会自动杀进程。被释放的旧提交不能写回。打回、恢复均刷新租约。
-- `triage` 只能调整 pending 或 deferred；修改依赖时执行入池约束。允许尚未入池的普通前置任务，领取前所有依赖均须存在于完成索引。DEV 至少引用一个真实设计任务。仅有 Markdown 标记、名称前缀或空依赖均无效。
-- 设计在主库操作。复核时校验目标 Markdown 与交审文件，写入 Status、Reviewer、Frozen_At 并记录摘要。下游领取、交审和归档重查依赖、文档与摘要。若声明 milestone_doc，它必须对应已冻结依赖之一。修改冻结文档会使检查失败。设计重开时撤销索引并恢复 DRAFT；原下游任务需核对新版本，必要时释放重领。已归档的关联任务由复核人决定是否重开，不自动撤销 Git 历史。
+- 每次领取产生新的 `lease_id` 和递增的 `lease_version`。首次领取兼容旧客户端，此后执行人更新必须携带当前租约。重复领取时新分支和工作树以 `.r2` 等后缀隔离。领取回执省略空字段；有 `task_doc` 时不再重复实施说明和验收标准，执行者打开该说明。`claim-next` 把同批相同的技能、隔离和租约提到顶层；工作树命令仅当同批相同时提升。`show --brief` 去掉空字段和内部账本字段。
+- `claim` 获取 owner、claimed_at、lease_hours，并按 files_likely_touched 在锁内检查路径冲突。文件和上级目录互斥，阻塞和待复核继续保留路径。新入池的研发或测试任务必须声明非空范围；旧池里空范围任务仍独占。交审前后按实际 Git 差异重新检查。本人可主动释放。reviewer 可回收过期任务，`reclaim` 批量处理。租约到期只标记可回收，不会自动杀进程。被释放的旧提交不能写回。打回、恢复均刷新租约。领取时记录已完成依赖和待审依赖的版本；上游打回后再交审，下游版本失效，须释放后重领。
+- `triage` 只能调整 pending 或 deferred；修改依赖时执行入池约束。允许尚未完成的普通前置任务。领取和执行时，依赖处于 `in_review` 或已完成即可；QA 仍要求上游 DEV 已合入完成。合入 `done` 要求依赖真正完成。DEV 至少引用一个真实设计任务。仅有 Markdown 标记、名称前缀或空依赖均无效。每项新任务必须带实施说明。`add-batch` 一次写入一批任务，`claim-next` 默认最多领取 5 项已就绪且范围不冲突的任务。
+- 设计在主库操作。复核时校验目标 Markdown 与交审文件，写入 Status、Reviewer、Frozen_At 并记录摘要。契约文档修改会使下游检查失败；WBS、README 这类说明文档按 plan 级别处理，改计划不自动让下游失效。设计重开时撤销索引并恢复 DRAFT。`status --human` 输出当前阶段、已完成、还差什么、下一步谁做，以及最多 8 条产品文件和过程文件样本，并给出总数。`wait` 把个人等待写入 `waits.json`。`status --actor <本人> --watch` 返回 `continue`、`waiting` 或 `blocked`。有已就绪工作时即使登记了等待也返回 `continue`。恢复只认账本状态，打回后原负责人继续同一任务，不重新领取。
 
 ## 4. 验收与提交一致性
 
@@ -75,18 +76,18 @@ stateDiagram-v2
 |---|---|
 | task_id、actor | 与当前 ID 和领取人逐字相等 |
 | criteria_checks | 数量、顺序、criterion 原文一致，status 为 passed，proof 非空。识别为文件的证明检查实际文件，断言名和自然语言说明由复核人确认 |
-| skill_runs | 展开预设与 custom_skills 合并后的 plan、analyze、implement、verify，逐项匹配 stage、skill、proof。替代执行须有已批准的 fallback 和原因 reason |
+| skill_runs | 可选。若提供，则按预设顺序匹配 stage、skill、proof。缺省时以验收条目和测试日志为准 |
 | skill_artifacts | 满足当前 required_evidence_keys。必需的 *_path、*_log、*_report 文件存在、非空并记录摘要，设计 doc_path 必须与分配目标相同 |
 | review | submit 返回 reviewer_skills，独立复核人在 done 时填写 notes |
 
-举例，预设要求 context7 而宿主离线时，可以由项目配置 `{"skill_fallbacks":{"context7":"本地 SDK 文档"}}`，执行记录保留原 skill，另填 `"fallback":"本地 SDK 文档"` 和具体原因。没有批准的替代方式就阻塞。工具检查记录结构和文件，不证明外部技能确实执行、断言具有业务意义或截图内容正确。
+缺少外部技能时，执行者直接阅读项目文档并在验收证明中写明实际做法。`skill_runs` 不是提交的必要条件。工具检查记录结构和文件，不证明外部技能确实执行、断言具有业务意义或截图内容正确。
 
 ### 4.2 Git 与验证命令
 
-1. 研发默认 backend_feature，QA 默认 e2e_qa，普通设计默认 system_design。未知预设拒绝。工作树预设必须配置非空验证命令，general_task 如用于研发也要先配置。前端默认执行类型检查，Playwright 结果另行提供。配置需要的端到端复跑命令才能保证提交时自动复跑。
-2. 领取记录主工作树当前分支和 base_commit，可用 workspace_policy.base_branch 固定集成分支。主库运行 `claim` 返回的命令，从该提交建立独立工作树。提交优先使用显式工作树，其次使用调用所在关联工作树，再按默认路径定位。检查共同 Git 目录、任务分支及基线。Git 命令隔离标准输入，失败即停止。
-3. 使用领取基线到当前内容的差异校验状态文件、源码数量和新增占位标记。源码扩展名可由 completeness_gate.source_extensions 整体替换。S 最多 2 个、M 最多 5 个源码文件，测试源码也计数。Python 和类型存根优先比较前后语法树，忽略格式与普通注释，保留字符串和代码块结构。其他语言及无法解析的 Python 采用分语言词法过滤，比较去掉空白和常见注释后的标记。该检查只能过滤常见噪声。宏、自动分号、模板文本、指令注释、换行敏感语法或不受支持的语法仍可能误判，需结合测试与人工复核。
-4. 要求干净工作树和已跟踪的证明文件。验证命令在工作树运行，设计命令在主库运行，每条默认超时 600 秒。失败返回输出末尾。提交前后比较快照，锁内重读并比对任务和配置，不覆盖其他任务并行更新。记录 submitted_commit、changed_paths、evidence_hashes、review_policy 和验证命令。禁止跳过验证。
+1. 研发默认 backend_feature，QA 默认跟随项目类型：Python 或通用项目用 cli_qa，Web 项目用 e2e_qa。未知预设拒绝。工作树预设必须配置非空验证命令。初始化探测项目类型，Python 项目默认 pytest，不默认 pnpm 或 Playwright。
+2. 领取记录主工作树当前分支和 base_commit。默认工作树路径为仓库内 `.worktrees/`。提交优先使用显式工作树，其次使用调用所在关联工作树，再按默认路径定位。检查共同 Git 目录、任务分支及基线。
+3. 使用领取基线到当前内容的差异校验状态文件和新增占位标记。研发任务按可独立验收的功能拆分，不再按 2 个或 5 个源码文件卡死。任务可声明文件或目录。
+4. 要求工作树干净和已跟踪的证明文件。`__pycache__`、`.pytest_cache` 等测试运行产物不计入脏检查。验证命令设置 `PYTHONDONTWRITEBYTECODE=1`。
 5. 评审者独立核对该提交，在获得授权后合入主库。`done` 检查集成分支包含该提交且涉及文件与审查版本一致，检查证据摘要后归档。当前支持保留原提交的 merge 和快进。Squash 或改写 SHA 后需重新组织审查。QA 同样提交和合入证据。只有 DEV 可用 on_done_spawn 派生 QA，ID 占用时停止处理。已完成 DEV 需要重开时先把关联 QA 重开并释放。
 
 ### 4.3 并发时间线
@@ -108,21 +109,24 @@ sequenceDiagram
 
 ## 5. 持久化和里程碑
 
-主工作树的 `docs/tasks/` 保存以下数据。
+新项目分三层存放。产品设计在 `docs/architecture/`。待做任务说明在 `docs/queue/<ID>.md`。账本在 `.lan-collab/`。已有仅含 `docs/tasks/tasks.json` 的旧池继续按旧路径读取。
 
 | 文件 | 内容 |
 |---|---|
-| tasks.json | 项目配置与角色，模板版本为 4 |
-| tasks.index.json | 以任务 ID 为键，保存阶段、分片编号、状态、负责人、标题、优先级、父子关系及说明路径 |
-| milestones/阶段/tasks.open.NNN.json | 本阶段活跃任务详情、租约、依赖、审查快照与历史 |
-| milestones/阶段/任务池/任务编号.md | 创建时生成的独立说明，保留人工补充内容，与设计交付物分开 |
-| tasks.done.index.json | 完成时间、池、阶段、归档位置、依赖、设计摘要或提交信息 |
-| archive/done.<里程碑>.json | 完整已完成任务，按里程碑读取和重开 |
-| TASK-00-WBS.md、milestones/、specs/ | 总体设计、阶段契约和任务说明 |
-| evidence/ | 证据、日志、截图等随分支提交的材料 |
-| tasks.lock、tasks.transaction.json | 本地文件锁及待完成的写入日志，禁止提交 |
+| `.lan-collab/state/tasks.json` | 项目配置与角色，模板版本为 4 |
+| `.lan-collab/state/tasks.index.json` | 以任务 ID 为键，保存阶段、分片编号、状态、负责人、标题、优先级、父子关系及说明路径 |
+| `.lan-collab/state/milestones/阶段/tasks.open.NNN.json` | 本阶段活跃任务详情、租约、依赖、审查快照与历史 |
+| `docs/queue/<ID>.md` | 入池时生成的一页说明，只含依赖、可改、不做、验收和说明 |
+| `.lan-collab/state/tasks.done.index.json` | 完成时间、池、阶段、归档位置、依赖、设计摘要或提交信息 |
+| `.lan-collab/archive/done.<里程碑>.json` | 完整已完成任务，按里程碑读取和重开 |
+| `.lan-collab/archive/queue/<ID>.md` | 完成后移出当前队列的任务说明 |
+| `docs/plan.md` | 由队列生成的阶段计划 |
+| `docs/architecture/` | 总体设计与阶段契约，由设计任务改写 |
+| `.lan-collab/evidence/` | 提交时生成的证据，可随分支提交 |
+| `.lan-collab/state/waits.json` | 各成员的个人等待：等谁、等什么、恢复条件 |
+| `.lan-collab/state/tasks.lock`、`tasks.transaction.json` | 本地文件锁及待完成的写入日志，禁止提交 |
 
-同一阶段按 `task_storage.max_tasks_per_file` 分片，默认 50 条。已有任务优先留在原分片，新任务优先填补空位。清空的分片在事务中一并移除。关闭 `auto_partition` 时每个阶段仍独立存放。开启 `auto_create_task_doc` 时，新任务自动生成说明，已有同名文件会阻止创建。仅在主库编辑说明，研发分支仍不得改任务目录中的非证据文件。
+同一阶段按 `task_storage.max_tasks_per_file` 分片，默认 50 条。已有任务优先留在原分片，新任务优先填补空位。清空的分片在事务中一并移除。关闭 `auto_partition` 时每个阶段仍独立存放。开启 `auto_create_task_doc` 时，新任务自动生成一页说明，已有同名文件会阻止创建。仅在主库编辑说明，研发分支仍不得改账本中的非证据文件。
 
 摘要、分页、任务树通过索引查询，单项详情只加载目标分片或对应阶段归档。全局状态和任务变更读取全部活跃分片并核对索引，发现缺失、重复或未登记的分片时停止操作。全池共用一把锁，依赖、冲突、角色隔离和集成验收跨阶段生效。
 
@@ -130,7 +134,7 @@ sequenceDiagram
 
 新归档和索引记录 `completion_id`，下游保存直接依赖的 `dependency_versions`。提交、复核及里程碑检查会沿依赖链校验版本、冻结摘要和归档记录。旧记录缺少版本时只能使用已有提交或完成时间，不能补证历史依赖。里程碑按全池检测跨阶段环，锁外检查后重新加锁读取配置、开放任务和索引。如有变化，返回 `snapshot_changed` 并暂停关闭，须重新查询。
 
-`status --verify-project` 对整个任务池检查。`milestone_exit_commands` 由用户在初始化时配置并在主库运行。全项目检查和包含 DEV 或 QA 的里程碑都需要有效回归命令。核对各已完成提交属于集成分支，检查工作树干净，排除 `docs/tasks` 中的任务状态与证据。命令执行后重新核对分支、提交和工作树。失败或状态变化时不得关闭。全项目检查允许在有未完成任务时提前执行回归，回归通过和项目可关闭分别报告。
+`status --verify-project` 对整个任务池检查。`milestone_exit_commands` 由用户在初始化时配置并在主库运行。全项目检查和包含 DEV 或 QA 的里程碑都需要有效回归命令。核对各已完成提交属于集成分支，检查工作树干净，排除 `.lan-collab/`、`docs/queue/`、`docs/plan.md` 和旧池 `docs/tasks/` 中的任务状态与证据。命令执行后重新核对分支、提交和工作树。失败或状态变化时不得关闭。全项目检查允许在有未完成任务时提前执行回归，回归通过和项目可关闭分别报告。
 
 `status --milestone M1` 列出设计、开发和 QA 比例、活跃依赖环、失效记录和 milestone_exit_commands 结果。至少有任务、无未结任务、冻结和依赖有效且配置的退出检查通过才给出 READY_TO_CLOSE。没有创建 QA 任务的阶段不自动要求 QA，重要路径请显式分派。
 
@@ -151,4 +155,4 @@ v4 使用全局索引和阶段分片，不支持旧版根目录 `tasks.open.json
 
 ## 8. 回归验证
 
-运行 `python -m unittest discover -s tests -v`。测试覆盖双模式、领取竞争、租约、设计重开、归档故障恢复、错误证据、工作树隔离、验证期间状态变化、非 main 分支和开发至 QA 的交接。具体用例见 [测试文件](../../tests/test_task_pool_core.py)。
+运行 `python -m unittest discover -s tests -v`。测试覆盖两条主循环、批次入池与领取、上游交审解锁研发下游、QA 仍等开发合入、预设证据键、声明写入范围、待审依赖版本失效、说明文档与契约冻结分级、测试缓存、租约续期，以及原有领取竞争、设计重开、工作树隔离和开发至 QA 交接。具体用例见 [核心测试](../../tests/test_task_pool_core.py)、[阶段模型测试](../../tests/test_phase_model.py)、[双循环测试](../../tests/test_two_loops.py) 和 [输出投影测试](../../tests/test_output_projection.py)。

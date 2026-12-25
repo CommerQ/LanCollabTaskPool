@@ -158,7 +158,7 @@ class TakeoverTests(unittest.TestCase):
         with self.assertRaises(TaskPoolError):
             apply(pid, "Cursor")
         apply(pid, "Cursor", "approve", "PM checked", "explicit approval")
-        self.write(f"docs/tasks/migrations/{pid}/preview.md", "edited")
+        self.write(f".lan-collab/migrations/{pid}/preview.md", "edited")
         with self.assertRaisesRegex(TaskPoolError, "changed"):
             apply(pid, "Cursor")
 

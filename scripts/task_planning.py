@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -54,14 +55,79 @@ class PlanningMixin:
             pool = task_payload.get("pool", "dev")
             if not content(pool) or pool not in cfg.get("pools", {}):
                 raise TaskPoolError(f"Unknown pool '{pool}'.")
-            self._authorize(cfg, actor, "add", pool=pool)
+            self._authorize_add(cfg, actor, pool)
 
             task = self._build_task(cfg, actor, task_payload, open_tasks, done_index)
             open_tasks.append(task)
             self._save_state(open_tasks, done_index)
-            return {"status": "added", "task": task}
+            return {"status": "added", "task": self._added_receipt(task)}
 
-    def _build_task(self, cfg, actor, task_payload, open_tasks, done_index, *, design_docs=None):
+    def add_batch(self, actor: str, tasks: list[dict[str, Any]]) -> dict[str, Any]:
+        if not isinstance(tasks, list) or not tasks or any(not isinstance(item, dict) for item in tasks):
+            raise TaskPoolError("Provide a non-empty JSON array of task definitions.")
+        with file_lock(self.lock_path):
+            cfg, open_tasks, done_index = self._load_state()
+            built = []
+            pending = list(open_tasks)
+            for payload in tasks:
+                pool = payload.get("pool", "dev")
+                if not content(pool) or pool not in cfg.get("pools", {}):
+                    raise TaskPoolError(f"Unknown pool '{pool}'.")
+                self._authorize_add(cfg, actor, pool)
+                task = self._build_task(cfg, actor, payload, pending, done_index)
+                pending.append(task)
+                built.append(task)
+            built_ids = {item["id"] for item in built}
+            if any(built_ids.intersection(cycle) for cycle in self._detect_dependency_cycles(pending)):
+                raise TaskPoolError("Batch introduces a dependency cycle.")
+            open_tasks.extend(built)
+            self._save_state(open_tasks, done_index)
+            return {"status": "added", "task_ids": [task["id"] for task in built], "count": len(built)}
+
+    @staticmethod
+    def _added_receipt(task):
+        row = {key: task[key] for key in ("id", "status", "pool") if key in task}
+        if task.get("title"):
+            row["title"] = task["title"]
+        if task.get("task_doc"):
+            row["task_doc"] = task["task_doc"]
+        return row
+
+    def _authorize_add(self, cfg, actor, pool):
+        try:
+            return self._authorize(cfg, actor, "add", pool=pool)
+        except TaskPoolError:
+            roles = self._resolve_actor_roles(cfg, actor)
+            if "architect" in roles and "add" in cfg["roles"]["architect"].get("commands", []):
+                return "architect"
+            raise
+
+    @staticmethod
+    def _implementation_text(task_payload):
+        raw = task_payload.get("implementation")
+        if raw is None:
+            raw = task_payload.get("implementation_notes")
+        if raw is None:
+            raw = task_payload.get("notes")
+        if isinstance(raw, list) and raw and all(isinstance(item, str) and item.strip() for item in raw):
+            return "\n".join(f"- {item.strip()}" for item in raw)
+        if isinstance(raw, str):
+            return raw.strip()
+        return ""
+
+    def _build_task(
+        self,
+        cfg,
+        actor,
+        task_payload,
+        open_tasks,
+        done_index,
+        *,
+        design_docs=None,
+        publish=None,
+        require_notes=True,
+        require_scope=True,
+    ):
         pool = task_payload.get("pool", "dev")
         if len(cfg.get("participants", [])) == 1 and (
             pool == "qa" or task_payload.get("on_done_spawn") is not None
@@ -80,7 +146,7 @@ class PlanningMixin:
         scope = task_payload.get("scope", "M").upper()
         if pool == "dev" and scope not in ("S", "M"):
             raise TaskPoolError(
-                f"Task '{tid}' has scope '{scope}'. Dev tasks must be split into 'S' (1-2 files) or 'M' (3-5 files)."
+                f"Task '{tid}' has scope '{scope}'. Dev tasks use scope S or M as a size hint, not a file-count cap."
             )
 
         now = utc_now_iso()
@@ -106,9 +172,22 @@ class PlanningMixin:
             "depends_on": task_payload.get("depends_on", []),
             "preset": task_payload.get(
                 "preset",
-                {"design": "system_design", "dev": "backend_feature", "qa": "e2e_qa"}.get(
-                    pool, "general_task"
-                ),
+                {
+                    "design": "system_design",
+                    "dev": "backend_feature",
+                    "qa": cfg.get("workspace_policy", {}).get("default_qa_preset", "cli_qa"),
+                }.get(pool, "general_task"),
+            ),
+            "implementation": self._implementation_text(task_payload),
+            "out_of_scope": task_payload.get("out_of_scope") or task_payload.get("non_goals") or "",
+            "design_kind": task_payload.get(
+                "design_kind",
+                "plan"
+                if pool == "design"
+                and str(task_payload.get("target_doc") or "").replace("\\", "/").endswith(
+                    ("TASK-00-WBS.md", "README.md", "plan.md", "overview.md")
+                )
+                else ("contract" if pool == "design" else None),
             ),
             "custom_skills": task_payload.get("custom_skills", {}),
             "acceptance_criteria": task_payload.get("acceptance_criteria", []),
@@ -120,8 +199,12 @@ class PlanningMixin:
         }
         if not task["acceptance_criteria"]:
             raise TaskPoolError(f"Task '{tid}' must define non-empty 'acceptance_criteria'.")
+        if require_notes and not content(task["implementation"]):
+            raise TaskPoolError(f"Task '{tid}' must define implementation notes.")
 
         self._validate_definition(cfg, task, open_tasks, done_index, design_docs=design_docs)
+        if require_scope and pool in ("dev", "qa") and not strings(task["files_likely_touched"]):
+            raise TaskPoolError(f"Task '{tid}' must declare files_likely_touched.")
         if pool == "qa":
             dev_ids = {t["id"] for t in open_tasks if t["pool"] == "dev"} | {
                 tid for tid, meta in done_index.items() if meta["pool"] == "dev"
@@ -168,7 +251,11 @@ class PlanningMixin:
                 if pool == "dev":
                     data["milestone_doc"] = parent.get("milestone_doc")
                 data.update(child, pool=pool, depends_on=list(dict.fromkeys(inherited + deps)))
-                t = self._build_task(cfg, actor, data, tasks, index)
+                if not self._implementation_text(data):
+                    data["implementation"] = parent.get("implementation") or parent.get("title") or (
+                        "按验收标准完成 " + str(child.get("id", "child"))
+                    )
+                t = self._build_task(cfg, actor, data, tasks, index, publish=True)
                 t.update(parent_id=task_id, required_dependencies=inherited.copy())
                 tasks.append(t)
                 ids.append(t["id"])
@@ -211,14 +298,18 @@ class PlanningMixin:
             raise TaskPoolError("Invalid lease duration.")
         if pool == "design":
             doc = design_path(self.repo_root, task)
+            if getattr(self, "layout", "legacy") != "legacy" and (
+                doc.is_relative_to(self.queue_dir) or doc.is_relative_to(self.pool_root)
+            ):
+                raise TaskPoolError("Task briefs and ledger files cannot be design targets.")
             if doc.is_relative_to(self.milestones_dir):
                 parts = doc.relative_to(self.milestones_dir).parts
                 if len(parts) == 3 and parts[1].lower() in ("design", "dev", "qa"):
                     raise TaskPoolError(
                         "Task brief directories are reserved. Choose a separate design document."
                     )
-            if doc.is_relative_to(self.tasks_dir / "baseline") or doc.is_relative_to(
-                self.tasks_dir / "migrations"
+            if doc.is_relative_to(self.pool_root / "baseline") or doc.is_relative_to(
+                self.pool_root / "migrations"
             ):
                 raise TaskPoolError("Baseline and migration reports cannot be design targets.")
             if design_docs is None:
@@ -249,18 +340,16 @@ class PlanningMixin:
         if pool == "dev":
             if task["files_likely_touched"] != [] and not strings(task["files_likely_touched"]):
                 raise TaskPoolError("Invalid files_likely_touched.")
-            if (
-                task["scope"] not in ("S", "M")
-                or len(task["files_likely_touched"]) > {"S": 2, "M": 5}[task["scope"]]
-            ):
+            if task["scope"] not in ("S", "M"):
                 raise TaskPoolError("Split oversized DEV task.")
             design_ids = {t["id"] for t in tasks if t["pool"] == "design"} | {
                 k for k, v in index.items() if v["pool"] == "design"
             }
             if not design_ids.intersection(deps):
                 raise TaskPoolError("A DEV task must depend on an existing DES-* task.")
-            if cfg.get("project_mode") == "brownfield":
-                self._require_frozen(index.get("DES-AUDIT-001", {}))
+            if cfg.get("project_mode") in ("brownfield", "code_brownfield", "docs_only"):
+                if "DES-AUDIT-001" not in index and not any(t["id"] == "DES-AUDIT-001" for t in tasks):
+                    raise TaskPoolError("Brownfield DEV requires DES-AUDIT-001.")
                 if "DES-AUDIT-001" not in deps:
                     raise TaskPoolError("Brownfield DEV must include DES-AUDIT-001.")
                 designs = [t for t in tasks if t["id"] in deps] + [
@@ -294,6 +383,8 @@ class PlanningMixin:
         if not meta.get("frozen") or not meta.get("frozen_doc"):
             raise TaskPoolError("Design is not frozen or needs re-review.")
         path = local_path(self.repo_root, meta["frozen_doc"])
+        if meta.get("design_kind") == "plan" or meta.get("freeze_level") == "plan":
+            return path
         if digest(path) != meta.get("doc_hash") or "Status: FROZEN" not in path.read_text("utf8"):
             raise TaskPoolError(f"Frozen design changed: {path}")
         return path
@@ -303,7 +394,7 @@ class PlanningMixin:
         if not name or name != f"archive/done.{meta.get('milestone_id')}.json":
             raise TaskPoolError(f"Missing archive reference: {tid}")
         if name not in cache:
-            records = self._read_json(self.tasks_dir / name, default=[])
+            records = self._read_json(self.pool_root / name, default=[])
             if not isinstance(records, list):
                 raise TaskPoolError(f"Invalid archive: {name}")
             by_id = {}
@@ -337,13 +428,64 @@ class PlanningMixin:
         return record
 
     @staticmethod
-    def _versions(task, index):
-        return {
-            d: index[d].get("completion_id")
-            or index[d].get("submitted_commit")
-            or index[d].get("finished_at")
-            for d in task["depends_on"]
-        }
+    def _open_task(tasks, tid):
+        return next((item for item in tasks if item["id"] == tid), None)
+
+    def _dep_state(self, tid, tasks, index, *, close=False):
+        if tid in index:
+            return index[tid], "done"
+        task = self._open_task(tasks, tid)
+        if not close and task and task.get("status") == "in_review":
+            return task, "review"
+        return None, None
+
+    @staticmethod
+    def _versions_changed(recorded, current):
+        for dep, expected in recorded.items():
+            actual = current.get(dep)
+            if actual is None:
+                return True
+            if (
+                isinstance(expected, str)
+                and expected.startswith("review:")
+                and isinstance(actual, str)
+                and actual.startswith("done:")
+            ):
+                continue
+            if actual != expected:
+                return True
+        return False
+
+    @staticmethod
+    def _evidence_token(meta):
+        hashes = meta.get("evidence_hashes")
+        if isinstance(hashes, dict) and hashes:
+            return json.dumps(hashes, sort_keys=True, separators=(",", ":"))
+        return None
+
+    def _versions(self, task, index, tasks=None):
+        versions = {}
+        tasks = tasks or []
+        for dep in task.get("depends_on", []):
+            if dep in index:
+                meta = index[dep]
+                token = (
+                    meta.get("completion_id")
+                    or meta.get("submitted_commit")
+                    or meta.get("doc_hash")
+                    or meta.get("finished_at")
+                )
+                versions[dep] = f"done:{token}"
+                continue
+            open_task = self._open_task(tasks, dep)
+            if open_task and open_task.get("status") == "in_review":
+                token = (
+                    open_task.get("submitted_commit")
+                    or self._evidence_token(open_task)
+                    or open_task.get("updated_at")
+                )
+                versions[dep] = f"review:{token}"
+        return versions
 
     def _check_completions(self, ids, index, checked, archives=None):
         archives = {} if archives is None else archives
@@ -363,9 +505,8 @@ class PlanningMixin:
             for dep, expected in meta.get("design_hashes", {}).items():
                 if index.get(dep, {}).get("doc_hash") != expected:
                     raise TaskPoolError(f"Design changed or reopened: {dep}")
-            if "dependency_versions" in meta and (
-                any(d not in index for d in meta["depends_on"])
-                or self._versions(meta, index) != meta["dependency_versions"]
+            if "dependency_versions" in meta and self._versions_changed(
+                meta["dependency_versions"], self._versions(meta, index)
             ):
                 raise TaskPoolError(f"Upstream completion changed: {tid}")
             pending.extend(meta.get("depends_on", []))
@@ -373,33 +514,52 @@ class PlanningMixin:
             self._archived(tid, index[tid], archives)
         checked.update(visited)
 
-    def _ready(self, cfg, task, tasks, index, archives=None):
+    def _ready(self, cfg, task, tasks, index, archives=None, close=False):
         self._validate_definition(cfg, task, tasks, index)
-        unmet = [d for d in task["depends_on"] if d not in index]
+        close = close or task["pool"] == "qa"
+        unmet = [d for d in task["depends_on"] if self._dep_state(d, tasks, index, close=close)[0] is None]
         if unmet:
             raise TaskPoolError(f"Cannot use {task['id']}: unmet dependencies {unmet}")
-        self._check_completions(task["depends_on"], index, set(), archives)
-        if "dependency_versions" in task and self._versions(task, index) != task["dependency_versions"]:
+        done_deps = [d for d in task["depends_on"] if d in index]
+        if done_deps:
+            self._check_completions(done_deps, index, set(), archives)
+        for dep in task["depends_on"]:
+            meta, kind = self._dep_state(dep, tasks, index, close=close)
+            if kind == "done" and meta.get("pool") == "design":
+                self._require_frozen(meta)
+        if "dependency_versions" in task and self._versions_changed(
+            task["dependency_versions"], self._versions(task, index, tasks)
+        ):
             raise TaskPoolError("Upstream completion changed. Release and claim again.")
-        docs = {
-            local_path(self.repo_root, index[d]["frozen_doc"])
-            for d in task["depends_on"]
-            if index[d]["pool"] == "design"
-        }
+        docs = set()
+        for dep in task["depends_on"]:
+            meta, kind = self._dep_state(dep, tasks, index, close=close)
+            if not meta or meta.get("pool") != "design":
+                continue
+            if kind == "done" and meta.get("frozen_doc"):
+                docs.add(local_path(self.repo_root, meta["frozen_doc"]))
+            elif kind == "review":
+                docs.add(design_path(self.repo_root, meta))
         if (
             task["pool"] == "dev"
             and task.get("milestone_doc")
             and local_path(self.repo_root, task["milestone_doc"]) not in docs
         ):
             raise TaskPoolError("milestone_doc must correspond to a frozen dependency.")
-        if task.get("design_hashes") is not None and task["design_hashes"] != self._design_hashes(
-            task, index
-        ):
-            raise TaskPoolError("Design changed. Release and claim again.")
+        if task.get("design_hashes") is not None:
+            current = self._design_hashes(task, index)
+            if any(current.get(dep) != expected for dep, expected in task["design_hashes"].items()):
+                raise TaskPoolError("Design changed. Release and claim again.")
 
     @staticmethod
     def _design_hashes(task, index):
-        return {dep: index[dep]["doc_hash"] for dep in task["depends_on"] if index[dep]["pool"] == "design"}
+        return {
+            dep: index[dep]["doc_hash"]
+            for dep in task["depends_on"]
+            if dep in index
+            and index[dep]["pool"] == "design"
+            and index[dep].get("design_kind", "contract") != "plan"
+        }
 
     def _qa_authors(self, task, index, archives):
         if task["pool"] != "qa":
@@ -468,7 +628,7 @@ class PlanningMixin:
                         p in proof
                         and p.endswith((".json", ".log", ".png", ".jpg", ".webp", ".txt", ".html", ".xml"))
                     )
-                    and not p.startswith("docs/tasks/evidence/")
+                    and not any(p.startswith(prefix) for prefix in self.evidence_prefixes())
                 ]
                 if outside:
                     raise TaskPoolError(
@@ -524,6 +684,6 @@ class PlanningMixin:
                 raise TaskPoolError("Check out the integration branch in the primary worktree.")
             task.update(base_branch=branch, base_commit=git(self.repo_root, "rev-parse", "HEAD"))
             for dep in task["depends_on"]:
-                if done_index[dep].get("submitted_commit"):
+                if dep in done_index and done_index[dep].get("submitted_commit"):
                     check_merged(self.repo_root, done_index[dep])
         return eligible

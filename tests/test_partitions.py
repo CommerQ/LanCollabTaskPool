@@ -19,6 +19,7 @@ def design(name, stage="M1"):
         "target_doc": name + ".md",
         "title": "Design " + name,
         "acceptance_criteria": ["check " + name],
+        "implementation": "Write design " + name,
     }
 
 
@@ -81,7 +82,8 @@ class PartitionTests(unittest.TestCase):
         e = self.e
         self.start(max_tasks_per_file=1)
         e.claim_task("DES-001", "Cursor")
-        brief = e.milestones_dir / "M0/design/DES-B.md"
+        brief = e.queue_dir / "DES-B.md"
+        brief.parent.mkdir(parents=True, exist_ok=True)
         brief.write_text("local notes", encoding="utf8")
         children = [design(n, "M0") for n in "AB"]
         with self.assertRaisesRegex(TaskPoolError, "already exists"):

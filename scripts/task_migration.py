@@ -33,7 +33,7 @@ def proposals(items, mapped, requested, brownfield):
                         "milestone_id": mid,
                         "criteria": ids,
                         "title": f"核对 {excerpt(legacy, 80)} 并拆分未完成事项{suffix}",
-                        "target_doc": f"docs/tasks/specs/{tid}.md",
+                        "target_doc": f"docs/architecture/{tid}.md",
                         "depends_on": ["DES-AUDIT-001"] if brownfield else [],
                         "acceptance_criteria": [
                             f"核对并记录后续任务或补验结论 · {remaining[key]['criterion']}" for key in ids
@@ -140,7 +140,14 @@ class MigrationMixin:
             missing = set(row.get("depends_on", [])) - existing
             if missing:
                 raise TaskPoolError(f"Unknown migration dependencies: {sorted(missing)}")
-            task = self._build_task(cfg, plan["author"], row, batch, done, design_docs=design_docs)
+            payload = dict(row)
+            if not self._implementation_text(payload):
+                payload["implementation"] = payload.get("title") or "; ".join(
+                    payload.get("acceptance_criteria") or ["完成迁移任务"]
+                )
+            task = self._build_task(
+                cfg, plan["author"], payload, batch, done, design_docs=design_docs, require_scope=False
+            )
             task["migration_refs"] = row["criteria"]
             if executor:
                 task["history"][-1].update(actor=executor, action="migrate", plan_id=pid)
@@ -184,7 +191,7 @@ class MigrationMixin:
             }
             self._migration_tasks(plan, cfg, tasks, done)
             pid = report_id("MIG", plan)
-            folder = report_path(self.tasks_dir / "migrations", pid, "MIG")
+            folder = report_path(self.pool_root / "migrations", pid, "MIG")
             self._write_json(folder / "mapping.json", mapping)
             self._write_text(folder / "preview.md", preview(plan))
             self._write_json(folder / "plan.json", plan)
@@ -199,7 +206,7 @@ class MigrationMixin:
     def migrate_apply(
         self, plan_id, actor, decision="apply", notes=None, pm_confirmation=None, offset=0, limit=5
     ):
-        folder = report_path(self.tasks_dir / "migrations", plan_id, "MIG")
+        folder = report_path(self.pool_root / "migrations", plan_id, "MIG")
         with file_lock(self.lock_path):
             if decision == "inspect":
                 cfg = self._read_json(self.config_path)

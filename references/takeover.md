@@ -20,7 +20,7 @@
 
 ## 3. 计划与审批
 
-`migrate plan <report> --actor <本人>` 传 report_id。默认保留已关联的任务和历史结论，每组剩余工作每 10 条生成一个设计核查任务。存量项目先按[摸底流程](brownfield-migration-guide.md)冻结审计，再安排研发。需要真实拆分、合并或补验时用 `--file` 传 proposed 数组，每项是标准新任务定义，另加 criteria（所覆盖的 C- 编号数组）。同一条件可拆给多个任务，所有未映射的剩余项都要覆盖。禁止伪造历史完成、删除旧任务或绕过设计依赖。
+`migrate plan <report> --actor <本人>` 传 report_id。默认保留已关联的任务和历史结论，每组剩余工作每 10 条生成一个设计核查任务。存量项目先按[摸底流程](brownfield-migration-guide.md)做审计。审计交审后可以安排并领取研发，合入主线仍要求审计冻结。需要真实拆分、合并或补验时用 `--file` 传 proposed 数组，每项是标准新任务定义，另加 criteria（所覆盖的 C- 编号数组）。同一条件可拆给多个任务，所有未映射的剩余项都要覆盖。禁止伪造历史完成、删除旧任务或绕过设计依赖。
 
 展示计划编号、数量、代表性变化、风险和 preview.md 路径。用 `migrate apply <plan_id> --actor <本人> --decision inspect --limit 5` 只读分页核对映射，按需检查原文、依赖和证据。计划申请者不可代替另一参与者复核。下列操作统一使用 `migrate apply <plan_id> --actor <本人>` 并附对应选项。
 

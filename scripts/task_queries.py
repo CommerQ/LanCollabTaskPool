@@ -30,7 +30,7 @@ class QueryMixin:
             "milestones": stages,
         }
 
-    def list_tasks(self, milestone_id=None, pool=None, include_done=False, offset=0, limit=50):
+    def list_tasks(self, milestone_id=None, pool=None, include_done=False, offset=0, limit=20):
         if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= 500:
             raise TaskPoolError("Expected offset >= 0 and limit between 1 and 500.")
         with file_lock(self.lock_path):
@@ -53,18 +53,35 @@ class QueryMixin:
             "next_offset": offset + limit if offset + limit < total else None,
         }
 
-    def show_task(self, task_id):
+    def show_task(self, task_id, brief=False):
         with file_lock(self.lock_path):
             _, active, done = self._indexes()
             if task_id in done:
-                return self._archived(task_id, done[task_id], {})
-            if task_id not in active:
+                task = self._archived(task_id, done[task_id], {})
+            elif task_id not in active:
                 raise TaskPoolError(f"Unknown task: {task_id}")
-            meta = active[task_id]
-            tasks = self._read_part(meta["milestone_id"], meta["part"], active)
-            if task_id not in tasks:
-                raise TaskPoolError(f"Missing task in partition: {task_id}")
-            return tasks[task_id]
+            else:
+                meta = active[task_id]
+                tasks = self._read_part(meta["milestone_id"], meta["part"], active)
+                if task_id not in tasks:
+                    raise TaskPoolError(f"Missing task in partition: {task_id}")
+                task = tasks[task_id]
+        if not brief:
+            return task
+        hidden = {
+            "history",
+            "template_hash",
+            "design_hashes",
+            "dependency_versions",
+            "worktree_slot",
+            "lease_version",
+            "custom_skills",
+        }
+        return {
+            key: value
+            for key, value in task.items()
+            if key not in hidden and value not in (None, [], {}, "")
+        }
 
     def task_tree(self, task_id):
         with file_lock(self.lock_path):

@@ -27,7 +27,7 @@ flowchart TD
 | Milestone ID | 阶段名称 | 阶段设计文档 | 关联设计任务 (`DES-*`) | 核心退出门禁（Exit Criteria） | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `M0` | 存量架构摸底 *(仅改造项目)* | `docs/tasks/milestones/M0-存量架构摸底.md` | `DES-AUDIT-001` | 存量调用链与高危文件基线已冻结 | `DRAFT` |
-| `M1` | 核心闭环 | `docs/tasks/milestones/M1-核心闭环.md` | `DES-002` | 核心主流程端到端跑通，Playwright 零报错 | `DRAFT` |
+| `M1` | 核心闭环 | `docs/tasks/milestones/M1-核心闭环.md` | `DES-002` | 核心主流程按项目类型跑通，回归命令通过 | `DRAFT` |
 | `M2` | 多端联调与扩展 | `docs/tasks/milestones/M2-多端联调.md` | `DES-003` | 全量接口联调通过，异常边界覆盖率达标 | `DRAFT` |
 
 ---

@@ -7,22 +7,24 @@
   },
   "project_name": "LanCollabTaskPool",
   "project_mode": "greenfield",
+  "project_kind": "generic",
   "workspace_policy": {
     "skill_fallbacks": {},
-    "worktree_prefix": "../wt-",
+    "worktree_prefix": ".worktrees/",
     "branch_prefix": "feat/",
     "bootstrap_copy_files": [".env", ".env.local"],
-    "bootstrap_commands": ["pnpm install --offline || true"],
+    "bootstrap_commands": [],
     "ssot_via_git_common_dir": true,
     "require_frozen_design_dep": true,
-    "default_lease_hours": 4,
+    "default_lease_hours": 12,
     "milestone_exit_commands": [],
     "max_dev_task_scope": "M",
+    "default_qa_preset": "cli_qa",
     "archive_strategy": "by_milestone_id",
-    "rules_doc": "docs/tasks/RULES.md",
-    "milestones_dir": "docs/tasks/milestones",
-    "specs_dir": "docs/tasks/specs",
-    "evidence_dir": "docs/tasks/evidence"
+    "rules_doc": "templates/RULES.md",
+    "milestones_dir": ".lan-collab/state/milestones",
+    "specs_dir": "docs/architecture",
+    "evidence_dir": ".lan-collab/evidence"
   },
   "completeness_gate": {
     "verify_timeout_seconds": 600,
@@ -31,8 +33,9 @@
     "forbid_task_json_modification_in_branch": true,
     "forbidden_diff_patterns": ["TODO:", "FIXME:", "NotImplementedError", "stub_only"],
     "verify_commands_by_preset": {
-      "backend_feature": ["pytest -q"],
+      "backend_feature": ["python -m pytest -q"],
       "frontend_ui": ["pnpm typecheck"],
+      "cli_qa": ["python -m pytest -q"],
       "e2e_qa": ["npx playwright test --reporter=list"]
     }
   },
@@ -40,23 +43,24 @@
     "design": {
       "prefix": "DES-",
       "isolation": "none",
-      "description": "架构摸底、阶段设计与接口契约文档池（完成后自动冻结）"
+      "description": "契约与阶段说明。只有契约变更会使下游失效"
     },
     "dev": {
       "prefix": "DEV-",
       "isolation": "git_worktree",
-      "description": "研发实现任务池（必须依赖已冻结的 DES-* 任务）"
+      "description": "研发实现任务池。架构师可直接入池，依赖就绪且范围不冲突即可领取"
     },
     "qa": {
       "prefix": "QA-",
       "isolation": "git_worktree",
-      "description": "独立测试与端到端验收池"
+      "description": "独立验收池。测试者不得是上游开发作者"
     }
   },
   "routing_hints": {
     "design": ["CodeBuddy", "Codex", "Cursor"],
     "frontend": ["Cursor", "CodeBuddy"],
     "backend": ["OpenCode", "CodeBuddy", "Cursor"],
+    "cli_qa": ["WorkBuddy", "OpenCode", "Cursor"],
     "e2e_qa": ["WorkBuddy", "OpenCode", "Cursor"]
   },
   "roles": {
@@ -64,35 +68,35 @@
       "names": ["Codex"],
       "parallel": false,
       "pools": ["design", "dev", "qa"],
-      "commands": ["init", "add", "status", "done", "reject", "release", "unblock", "triage"],
+      "commands": ["init", "add", "approve", "status", "done", "reject", "release", "unblock", "triage", "renew"],
       "can_merge_shared": true
     },
     "architect": {
       "names": ["Codex", "CodeBuddy", "Cursor"],
       "parallel": true,
-      "pools": ["design"],
-      "commands": ["init", "add", "status", "claim", "release", "submit", "block", "triage", "split"],
+      "pools": ["design", "dev", "qa"],
+      "commands": ["init", "add", "status", "claim", "release", "submit", "block", "triage", "split", "renew"],
       "can_merge_shared": false
     },
     "developer": {
       "names": ["Cursor", "CodeBuddy", "OpenCode"],
       "parallel": true,
       "pools": ["dev"],
-      "commands": ["status", "claim", "release", "submit", "block", "split"],
+      "commands": ["status", "claim", "release", "submit", "block", "split", "renew"],
       "can_merge_shared": false
     },
     "qa": {
       "names": ["WorkBuddy", "OpenCode", "Cursor", "CodeBuddy"],
       "parallel": true,
       "pools": ["qa"],
-      "commands": ["status", "claim", "release", "submit", "done", "reject", "block"],
+      "commands": ["status", "claim", "release", "submit", "done", "reject", "block", "renew"],
       "can_merge_shared": false
     },
     "product": {
       "names": ["PM"],
       "parallel": false,
       "pools": ["design", "dev", "qa"],
-      "commands": ["init", "add", "status", "reject", "unblock", "triage"],
+      "commands": ["init", "add", "approve", "status", "reject", "unblock", "triage"],
       "can_merge_shared": false
     }
   },
@@ -104,6 +108,14 @@
       "verify": [],
       "review": ["codegraph"],
       "required_evidence_keys": ["doc_path", "legacy_dependency_map", "high_risk_files"]
+    },
+    "docs_audit": {
+      "plan": [],
+      "analyze": [],
+      "implement": [],
+      "verify": [],
+      "review": [],
+      "required_evidence_keys": ["doc_path", "document_gap_list"]
     },
     "system_design": {
       "plan": ["superpowers", "context7"],
@@ -128,6 +140,14 @@
       "verify": ["playwright"],
       "review": ["codegraph", "superpowers"],
       "required_evidence_keys": ["ui_checklist", "playwright_report", "screenshot_path"]
+    },
+    "cli_qa": {
+      "plan": [],
+      "analyze": [],
+      "implement": [],
+      "verify": [],
+      "review": [],
+      "required_evidence_keys": ["unit_test_log"]
     },
     "e2e_qa": {
       "plan": [],

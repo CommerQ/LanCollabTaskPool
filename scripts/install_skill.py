@@ -43,6 +43,11 @@ FILES = [
     "tests/test_install_skill.py",
     "tests/test_cli_examples.py",
     "tests/test_task_pool_core.py",
+    "tests/test_phase_model.py",
+    "tests/test_two_loops.py",
+    "tests/test_layout.py",
+    "tests/test_wait_loop.py",
+    "tests/test_output_projection.py",
     "SKILL.md",
     "README.md",
     "scripts/task_pool.py",
@@ -67,7 +72,6 @@ FILES = [
     "references/brownfield-migration-guide.md",
     "references/role-extension-guide.md",
     "references/worktree-bootstrap-guide.md",
-    "templates/AGENTS.md",
     "templates/AGENTS-SNIPPET.md",
     "templates/RULES.md",
     "templates/TASK-00-WBS.md",
@@ -77,6 +81,7 @@ FILES = [
     "templates/specs/TASK-SPEC.template.md",
     "templates/milestones/M1-milestone.template.md",
     "templates/milestones/M0-brownfield-audit.template.md",
+    "templates/milestones/M0-docs-audit.template.md",
     "templates/dev-task.example.json",
     "templates/split.example.json",
     "templates/design-task.example.json",
@@ -204,11 +209,7 @@ def smoke(root):
             if summary["open_count"] != 1 or not (repo / seed_data["task_doc"]).is_file():
                 raise RuntimeError("Missing seed task or task document")
             suggestion = json.loads(run(repo, cli, "status", "--next"))["next"][0]
-            if (
-                suggestion["task_id"] != seed
-                or suggestion["actor"] != "CodeBuddy"
-                or "Codex" in suggestion["candidates"]
-            ):
+            if suggestion["task_id"] != seed or suggestion["actor"] != "CodeBuddy":
                 raise RuntimeError("Unexpected design routing")
             result = json.loads(run(repo, cli, "claim", seed, "--actor", "CodeBuddy"))
             if result["status"] != "in_progress" or json.loads(run(repo, cli, "status"))["open_count"] != 1:

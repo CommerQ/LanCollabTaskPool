@@ -77,9 +77,13 @@ def main() -> int:
                 command.add_argument("--pm-confirmation")
 
     # init
-    p_init = sub.add_parser("init", help="Bootstrap docs/tasks/ structure and seed task")
+    p_init = sub.add_parser("init", help="Bootstrap .lan-collab ledger, docs/queue briefs and seed task")
     p_init.add_argument("--project", required=True, help="Project name")
-    p_init.add_argument("--mode", choices=["greenfield", "brownfield"], default="greenfield")
+    p_init.add_argument(
+        "--mode",
+        choices=["greenfield", "brownfield", "docs_only", "code_brownfield", "auto"],
+        default="greenfield",
+    )
     p_init.add_argument("--actor")
     p_init.add_argument("--reviewer", help="Selected participant responsible for independent review")
     p_init.add_argument(
@@ -105,6 +109,10 @@ def main() -> int:
     p_add.add_argument("--actor", required=True)
     p_add.add_argument("--file", required=True, help="Path to JSON file containing task definition")
 
+    p_add_batch = sub.add_parser("add-batch", help="Add a batch of ready tasks from a JSON array")
+    p_add_batch.add_argument("--actor", required=True)
+    p_add_batch.add_argument("--file", required=True, help="Path to JSON array of task definitions")
+
     # status
     p_status = sub.add_parser("status", help="Show task pool summary & milestone readiness")
     p_status.add_argument(
@@ -113,23 +121,29 @@ def main() -> int:
         help="Verify all milestones and run integration checks on the combined revision",
     )
     p_status.add_argument("--summary", action="store_true", help="Counts from global indexes only")
+    p_status.add_argument("--human", action="store_true", help="User-facing stage progress in plain language")
+    p_status.add_argument("--batch", action="store_true", help="List the next batch of claimable tasks")
+    p_status.add_argument("--watch", action="store_true", help="Return continue, waiting or blocked for one actor")
+    p_status.add_argument("--offset", type=int, default=0, help="Overview page offset; default page size is 20")
     listing = sub.add_parser("list", help="Page through task metadata")
     listing.add_argument("--milestone")
     listing.add_argument("--pool", choices=["design", "dev", "qa"])
     listing.add_argument("--include-done", action="store_true")
     listing.add_argument("--offset", type=int, default=0)
-    listing.add_argument("--limit", type=int, default=50)
-    for name in ("show", "tree"):
-        sub.add_parser(name, help="Read one task or its split tree").add_argument("task_id")
+    listing.add_argument("--limit", type=int, default=20)
+    p_show = sub.add_parser("show", help="Read one task")
+    p_show.add_argument("task_id")
+    p_show.add_argument("--brief", action="store_true", help="Drop empty and internal fields")
+    sub.add_parser("tree", help="Read a split tree").add_argument("task_id")
 
-    p_status.add_argument("--limit", type=int, help="With --next, return only a short recommendation list")
+    p_status.add_argument("--limit", type=int, help="Overview page size, or --next recommendation count")
     p_status.add_argument("--milestone", default=None, help="Milestone ID (e.g., M1)")
 
     p_status.add_argument(
         "--next", action="store_true", help="Suggest eligible owners or reviewers without claiming"
     )
-    p_status.add_argument("--actor", help="Only show actions available to this actor")
-    p_status.add_argument("--pool", choices=["design", "dev", "qa"])
+    p_status.add_argument("--actor", help="With --watch: wait state. Otherwise: recommend page for this actor")
+    p_status.add_argument("--pool", choices=["design", "dev", "qa"], help="Filter status; without --watch this returns the recommend page")
 
     sub.add_parser(
         "team", help="Show the actual division of labor derived from the current config (read-only JSON)"
@@ -144,6 +158,21 @@ def main() -> int:
     p_claim = sub.add_parser("claim", help="Claim a pending task")
     p_claim.add_argument("task_id")
     p_claim.add_argument("--actor", required=True)
+
+    p_claim_next = sub.add_parser("claim-next", help="Claim the next ready non-conflicting tasks")
+    p_claim_next.add_argument("--actor", required=True)
+    p_claim_next.add_argument("--pool", choices=["design", "dev", "qa"])
+    p_claim_next.add_argument("--milestone")
+    p_claim_next.add_argument("--limit", type=int, default=5)
+
+    p_renew = sub.add_parser("renew", help="Renew the current owner's lease")
+    p_renew.add_argument("task_id")
+    p_renew.add_argument("--actor", required=True)
+
+    p_approve = sub.add_parser("approve", help="Approve proposed DEV/QA tasks into pending")
+    p_approve.add_argument("--actor", required=True)
+    p_approve.add_argument("--notes", required=True)
+    p_approve.add_argument("--task", action="append", dest="task_ids")
 
     # release
     p_rel = sub.add_parser("release", help="Release or force-reclaim an in_progress task")
@@ -196,7 +225,13 @@ def main() -> int:
     p_rej.add_argument("--actor", required=True)
     p_rej.add_argument("--reason", required=True)
 
-    for command in (p_split, p_rel, p_blk, p_sub):
+    p_wait = sub.add_parser("wait", help="Register that this actor is waiting for ledger conditions")
+    p_wait.add_argument("--actor", required=True)
+    p_wait.add_argument("--for", dest="waiting_on", action="append", default=[], help="Task ID being waited on")
+    p_wait.add_argument("--until", choices=["done", "settled", "merged", "claimable", "user"])
+    p_wait.add_argument("--because", default="")
+
+    for command in (p_split, p_rel, p_blk, p_sub, p_renew):
         command.add_argument("--lease-id", help="Lease ID returned by claim (required for repeat claims)")
     args = parser.parse_args()
     try:
@@ -245,20 +280,38 @@ def main() -> int:
         elif args.cmd == "add":
             payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
             res = engine.add_task(args.actor, payload)
+        elif args.cmd == "add-batch":
+            payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
+            res = engine.add_batch(args.actor, payload)
         elif args.cmd == "status":
-            res = engine.get_status(
-                summary=args.summary,
-                limit=args.limit,
-                milestone_id=args.milestone,
-                verify_project=args.verify_project,
-                recommend=args.next or bool(args.actor or args.pool),
-                actor=args.actor,
-                pool=args.pool,
-            )
+            if args.human:
+                res = engine.human_status()
+                print(res["text"])
+                return 0
+            if args.watch:
+                res = engine.watch(args.actor)
+            elif args.batch:
+                res = engine.batch_next(
+                    actor=args.actor,
+                    pool=args.pool,
+                    milestone_id=args.milestone,
+                    limit=5 if args.limit is None else args.limit,
+                )
+            else:
+                res = engine.get_status(
+                    summary=args.summary,
+                    limit=args.limit,
+                    offset=args.offset,
+                    milestone_id=args.milestone,
+                    verify_project=args.verify_project,
+                    recommend=args.next or bool(args.actor or args.pool),
+                    actor=args.actor,
+                    pool=args.pool,
+                )
         elif args.cmd == "list":
             res = engine.list_tasks(args.milestone, args.pool, args.include_done, args.offset, args.limit)
         elif args.cmd == "show":
-            res = engine.show_task(args.task_id)
+            res = engine.show_task(args.task_id, brief=args.brief)
         elif args.cmd == "tree":
             res = engine.task_tree(args.task_id)
         elif args.cmd == "team":
@@ -268,6 +321,14 @@ def main() -> int:
             res = engine.split_task(args.task_id, args.actor, children, lease_id=args.lease_id)
         elif args.cmd == "claim":
             res = engine.claim_task(args.task_id, args.actor)
+        elif args.cmd == "claim-next":
+            res = engine.claim_next(
+                args.actor, pool=args.pool, milestone_id=args.milestone, limit=args.limit
+            )
+        elif args.cmd == "renew":
+            res = engine.renew_task(args.task_id, args.actor, lease_id=args.lease_id)
+        elif args.cmd == "approve":
+            res = engine.approve_plan(args.actor, notes=args.notes, task_ids=args.task_ids)
         elif args.cmd == "release":
             res = engine.release_task(args.task_id, args.actor, reason=args.reason, lease_id=args.lease_id)
         elif args.cmd == "reclaim":
@@ -299,15 +360,19 @@ def main() -> int:
             res = engine.done_task(args.task_id, args.actor, notes=args.notes)
         elif args.cmd == "reject":
             res = engine.reject_task(args.task_id, args.actor, reason=args.reason)
+        elif args.cmd == "wait":
+            res = engine.wait_for(
+                args.actor, waiting_on=args.waiting_on, until=args.until, because=args.because
+            )
         else:
             raise TaskPoolError(f"Unsupported command: {args.cmd}")
 
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
         if "project_check" in res and res["project_check"]["verdict"] != "READY_TO_CLOSE":
             return 1
         return 2 if res.get("status") == "needs_participants" else 0
     except (TaskPoolError, OSError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2), file=sys.stderr)
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False, separators=(",", ":")), file=sys.stderr)
         return 1
 
 

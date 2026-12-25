@@ -38,7 +38,11 @@ def find_main_repo_root(start_dir: Path | None = None) -> Path:
         if any((p / ".git").is_file() for p in (cwd, *cwd.parents)):
             raise TaskPoolError("Cannot resolve linked worktree primary checkout.") from exc
     for parent in [cwd, *cwd.parents]:
-        if (parent / "docs" / "tasks" / "tasks.json").exists() or (parent / ".git").exists():
+        if (
+            (parent / ".lan-collab" / "state" / "tasks.json").exists()
+            or (parent / "docs" / "tasks" / "tasks.json").exists()
+            or (parent / ".git").exists()
+        ):
             return parent
     return cwd
 
@@ -142,16 +146,74 @@ class TaskStorage(PartitionMixin):
         self.invocation = (repo_root or Path.cwd()).resolve()
         self.repo_root = find_main_repo_root(self.invocation)
         self.skill_root = (skill_root or Path(__file__).resolve().parent.parent).resolve()
-        self.tasks_dir = self.repo_root / "docs" / "tasks"
+        self._bind_layout()
+
+    def _bind_layout(self):
+        legacy = (self.repo_root / "docs" / "tasks" / "tasks.json").exists() and not (
+            self.repo_root / ".lan-collab" / "state" / "tasks.json"
+        ).exists()
+        self.layout = "legacy" if legacy else "v5"
+        if legacy:
+            self.pool_root = self.repo_root / "docs" / "tasks"
+            self.tasks_dir = self.pool_root
+            self.queue_dir = self.tasks_dir / "milestones"
+            self.evidence_dir = self.tasks_dir / "evidence"
+            self.plan_path = self.tasks_dir / "TASK-00-WBS.md"
+            self.architecture_dir = self.tasks_dir / "milestones"
+        else:
+            self.pool_root = self.repo_root / ".lan-collab"
+            self.tasks_dir = self.pool_root / "state"
+            self.queue_dir = self.repo_root / "docs" / "queue"
+            self.evidence_dir = self.pool_root / "evidence"
+            self.plan_path = self.repo_root / "docs" / "plan.md"
+            self.architecture_dir = self.repo_root / "docs" / "architecture"
         self.config_path = self.tasks_dir / "tasks.json"
         self.index_path = self.tasks_dir / "tasks.index.json"
         self.done_index_path = self.tasks_dir / "tasks.done.index.json"
         self.lock_path = self.tasks_dir / "tasks.lock"
         self.journal = self.tasks_dir / "tasks.transaction.json"
-        self.archive_dir = self.tasks_dir / "archive"
-        self.evidence_dir = self.tasks_dir / "evidence"
+        self.waits_path = self.tasks_dir / "waits.json"
+        self.archive_dir = self.pool_root / "archive"
         self.milestones_dir = self.tasks_dir / "milestones"
-        self.specs_dir = self.tasks_dir / "specs"
+        self.specs_dir = self.architecture_dir
+
+    def _archive_path(self, name):
+        return self.pool_root / name
+
+    def evidence_prefixes(self):
+        if self.layout == "legacy":
+            return ("docs/tasks/evidence/",)
+        return (".lan-collab/evidence/",)
+
+    def process_prefixes(self):
+        if self.layout == "legacy":
+            return ("docs/tasks/",)
+        return (".lan-collab/", "docs/queue/", "docs/plan.md")
+
+    def _plan_text(self, cfg, open_tasks, done_index):
+        lines = [
+            f"# {cfg.get('project_name', '项目')} 阶段计划",
+            "",
+            "实现任务以当前队列为准。本文由任务池生成，不要另维护第二份清单。",
+            "",
+            "## 待做",
+            "",
+        ]
+        if open_tasks:
+            for task in sorted(open_tasks, key=lambda item: item["id"]):
+                lines.append(
+                    f"- {task['id']} · {task['pool']} · {task.get('title') or task['id']} · {task['status']}"
+                )
+        else:
+            lines.append("- 当前没有待做任务")
+        lines.extend(["", "## 已完成", ""])
+        if done_index:
+            for tid, meta in sorted(done_index.items()):
+                lines.append(f"- {tid} · {meta.get('pool')}")
+        else:
+            lines.append("- 还没有完成项")
+        lines.append("")
+        return "\n".join(lines)
 
     def _read_json(self, path: Path, default: Any = None) -> Any:
         if not path.exists():
@@ -186,9 +248,14 @@ class TaskStorage(PartitionMixin):
             for name, value in changes.items():
                 path = local_path(self.repo_root, name)
                 if value is None:
-                    if not path.is_relative_to(self.tasks_dir) or not re.fullmatch(
+                    rel = path.relative_to(self.repo_root).as_posix() if path.is_relative_to(self.repo_root) else ""
+                    partition = path.is_relative_to(self.tasks_dir) and re.fullmatch(
                         PART_PATTERN, path.relative_to(self.tasks_dir).as_posix()
-                    ):
+                    )
+                    brief = rel.endswith(".md") and (
+                        rel.startswith("docs/queue/") or rel.startswith(".lan-collab/archive/queue/")
+                    )
+                    if not partition and not brief:
                         raise TaskPoolError(f"Invalid partition removal: {name}")
                     path.unlink(missing_ok=True)
                 elif path.suffix == ".json":
@@ -205,6 +272,8 @@ class TaskStorage(PartitionMixin):
         if extra:
             writes[self.done_index_path] = done_index
         self._partition_writes(cfg, open_tasks, done_index, writes)
+        if getattr(self, "layout", "legacy") != "legacy":
+            writes[self.plan_path] = self._plan_text(cfg, open_tasks, done_index)
         if not writes:
             return
         self._write_json(

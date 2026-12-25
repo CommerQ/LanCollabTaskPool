@@ -49,29 +49,22 @@ def validate_keys(tid, milestone):
 
 
 def task_brief(task):
-    lines = [
-        f"# {task['id']} · {task.get('title') or task['id']}",
-        "",
-        f"里程碑 {task['milestone_id']} · {task['pool']}",
-        "",
-        "## 验收标准",
-        "",
-        *(f"- {item}" for item in task["acceptance_criteria"]),
-        "",
-        "## 关联资料",
-        "",
-        f"- 创建时依赖 {', '.join(task['depends_on']) or '无'}",
-    ]
-    for field, label in (
-        ("parent_id", "父任务"),
-        ("milestone_doc", "里程碑"),
-        ("target_doc", "设计交付物"),
-        ("spec_doc", "规格"),
-    ):
-        if task.get(field):
-            lines.append(f"- {label} " + str(task[field]))
-    lines.extend(["", f"当前状态、依赖和范围请用 show {task['id']} 查询。", "", "## 实施说明", ""])
-    return "\n".join(lines)
+    files = task.get("files_likely_touched") or []
+    writable = ", ".join(files) if files else (task.get("target_doc") or "按实施说明")
+    blocked = task.get("out_of_scope") or "未声明的范围不要改"
+    if isinstance(blocked, list):
+        blocked = "、".join(str(item) for item in blocked)
+    return "\n".join(
+        [
+            f"# {task['id']} {task.get('title') or task['id']}",
+            f"依赖：{', '.join(task['depends_on']) or '无'}",
+            f"可改：{writable}",
+            f"不做：{blocked}",
+            "验收：" + "；".join(task["acceptance_criteria"]),
+            f"说明：{task.get('implementation') or ''}",
+            "",
+        ]
+    )
 
 
 class PartitionMixin:
@@ -107,7 +100,7 @@ class PartitionMixin:
                     raise TaskPoolError(f"Duplicate or case-conflicting task or milestone ID: {mid}/{tid}")
                 seen.add(tid.lower())
                 valid = (
-                    ("pending", "in_progress", "blocked", "in_review", "deferred")
+                    ("proposed", "pending", "in_progress", "blocked", "in_review", "deferred")
                     if entries is active
                     else ("done",)
                 )
@@ -150,7 +143,10 @@ class PartitionMixin:
         return cfg, [records[tid] for tid in active], done
 
     def _create_brief(self, task, writes):
-        rel = f"docs/tasks/milestones/{task['milestone_id']}/{task['pool']}/{task['id']}.md"
+        if getattr(self, "layout", "legacy") == "legacy":
+            rel = f"docs/tasks/milestones/{task['milestone_id']}/{task['pool']}/{task['id']}.md"
+        else:
+            rel = f"docs/queue/{task['id']}.md"
         path = local_path(self.repo_root, rel)
         if path.exists() or path in writes:
             raise TaskPoolError(f"Task document already exists: {rel}")

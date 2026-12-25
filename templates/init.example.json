@@ -4,6 +4,7 @@
   "milestone_exit_commands": ["python -m pytest -q"],
   "verify_commands": {
     "backend_feature": ["python -m pytest -q"],
+    "cli_qa": ["python -m pytest -q"],
     "frontend_ui": ["pnpm typecheck"],
     "e2e_qa": ["npx playwright test --reporter=list"]
   },
