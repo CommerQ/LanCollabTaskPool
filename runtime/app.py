@@ -25,6 +25,7 @@ import ctypes
 import dataclasses
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -1195,7 +1196,27 @@ def _setup_logging(store: Optional[RuntimeStore] = None) -> None:
     )
 
 
+def _apply_data_dir_override(argv: Optional[Sequence[str]]) -> None:
+    """``--data-dir <path>`` 写入 ``LANCOLLAB_DATA_DIR``，覆盖默认数据根目录。
+
+    提权副本会继承 argv（``relaunch_as_admin`` 原样传参），故单次覆盖同样生效；
+    安装器则改写用户级环境变量，两者互不冲突。
+    """
+    args = list(argv) if argv is not None else list(sys.argv[1:])
+    value = ""
+    for i, item in enumerate(args):
+        if item == "--data-dir" and i + 1 < len(args):
+            value = args[i + 1]
+            break
+        if item.startswith("--data-dir="):
+            value = item.split("=", 1)[1]
+            break
+    if value.strip():
+        os.environ["LANCOLLAB_DATA_DIR"] = str(Path(value).expanduser().resolve())
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _apply_data_dir_override(argv)           # --data-dir → 环境变量（须先于 RuntimeStore）
     win.set_process_dpi_awareness()          # §6.4：启动第一行
     store = RuntimeStore()
     _setup_logging(store)

@@ -12,6 +12,7 @@ Run from repo root:
 import hashlib
 import json
 import logging
+import os
 import sys
 import tempfile
 import unittest
@@ -275,6 +276,45 @@ class RemoveProjectTest(unittest.TestCase):
 
     def test_remove_unknown_project_returns_false(self):
         self.assertFalse(self.store.remove_project("nonexistent-000000"))
+
+
+class DataDirOverrideTest(unittest.TestCase):
+    """LANCOLLAB_DATA_DIR / --data-dir 数据根覆盖（安装器"数据存储路径"）。"""
+
+    def setUp(self):
+        self._old = os.environ.get("LANCOLLAB_DATA_DIR")
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        if self._old is None:
+            os.environ.pop("LANCOLLAB_DATA_DIR", None)
+        else:
+            os.environ["LANCOLLAB_DATA_DIR"] = self._old
+
+    def test_env_override_moves_store_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "custom-data"
+            os.environ["LANCOLLAB_DATA_DIR"] = str(target)
+            store = RuntimeStore()
+            self.assertEqual(store.root, target)
+            self.assertTrue((target / "projects").is_dir())
+
+    def test_blank_env_falls_back_to_default(self):
+        os.environ["LANCOLLAB_DATA_DIR"] = "   "
+        store = RuntimeStore()
+        self.assertIn(".config", str(store.root))  # 回到默认 %USERPROFILE%\.config\...
+
+    def test_cli_data_dir_sets_env_both_forms(self):
+        from runtime.app import _apply_data_dir_override
+        with tempfile.TemporaryDirectory() as tmp:
+            target = str(Path(tmp) / "cli-data")
+            _apply_data_dir_override(["--data-dir", target])
+            self.assertEqual(os.environ.get("LANCOLLAB_DATA_DIR"), str(Path(target).resolve()))
+            _apply_data_dir_override(["--data-dir=" + target])
+            self.assertEqual(os.environ.get("LANCOLLAB_DATA_DIR"), str(Path(target).resolve()))
+            before = os.environ.get("LANCOLLAB_DATA_DIR")
+            _apply_data_dir_override([])  # 无参数 → 不改动
+            self.assertEqual(os.environ.get("LANCOLLAB_DATA_DIR"), before)
 
 
 if __name__ == "__main__":

@@ -58,7 +58,11 @@ _LOG_BACKUP_COUNT = 3
 
 
 def runtime_config_root() -> Path:
-    """``%USERPROFILE%\\.config\\lan-collab-runtime`` (design.md section 5)."""
+    """数据根目录：``LANCOLLAB_DATA_DIR`` 环境变量优先（安装器写用户级变量）；
+    默认 ``%USERPROFILE%\\.config\\lan-collab-runtime`` (design.md section 5)."""
+    override = (os.environ.get("LANCOLLAB_DATA_DIR") or "").strip()
+    if override:
+        return Path(override)
     home = Path(os.environ.get("USERPROFILE") or Path.home())
     return home / ".config" / RUNTIME_CONFIG_DIRNAME
 
