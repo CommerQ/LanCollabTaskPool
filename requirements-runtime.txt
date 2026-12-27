@@ -1,0 +1,4 @@
+# LanCollab Runtime dependencies (Python 3.9+).
+# The task pool CLI itself stays dependency-free; only the runtime needs these.
+PySide6>=6.5
+Pillow>=10.0
