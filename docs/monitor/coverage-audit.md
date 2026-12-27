@@ -206,3 +206,6 @@
   - runtime 套件 589 → **601 全绿**；引擎套件 133 复跑全绿。§一 RT-106 的全链路接线验证就此闭合（周期骨架 test_app + 分发链 test_dispatch_flow + 端到端 test_cycle_integration 三层互补）。
   - 自查记录：首跑即绿（修复先行，缺陷证据以直接片段固化）；测试侧清理 4 处——setUp 参数残留、死占位行、条件断言 ugly、helper 重命名遗漏。
 
+
+
+- **2026-12-27**：RT-109/RT-302 收尾——新增 `tests/runtime/test_vision_and_identity.py`（47 用例：Win32 探针、视觉配置缺失降级、`sanitize_snapshot`、`identify_client` 边）与 `tests/runtime/test_e2e_fallback.py`（9 用例：§12 兜底）。runtime 套件 612 → **659 全绿**。tasks.md 文件列已同步登记 `test_inject.py`（RT-201）、`test_vision_and_identity.py`（RT-109）、`test_e2e_fallback.py`（RT-302），2026-12-25 所留"给 inject 增设测试位"待办就此闭合（并入对应实现任务行，不新增任务）。
